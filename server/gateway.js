@@ -2,6 +2,7 @@ import express from 'express';
 import { all, find, addLog } from './store.js';
 import { runAuth } from './auth.js';
 import { executeApi, matchApi } from './executor.js';
+import { compact, safeHeaders } from './logging.js';
 
 export const gatewayRouter = express.Router();
 
@@ -9,6 +10,12 @@ async function handle(req, res) {
   const started = Date.now();
   const method = req.method;
   const reqPath = req.path;
+  const traceId = req.traceId;
+  const requestDetails = {
+    query: compact(req.query || {}),
+    body: compact(req.body),
+    headers: safeHeaders(req.headers),
+  };
 
   const matched = matchApi(all('apis'), method, reqPath);
   if (!matched) {
@@ -19,10 +26,13 @@ async function handle(req, res) {
     };
     addLog({
       kind: 'api',
+      traceId,
       status: 404,
       method,
       path: '/gw' + reqPath,
       duration: Date.now() - started,
+      request: requestDetails,
+      response: { status: 404, body: compact(body) },
       note: '未匹配到接口',
     });
     return res.status(404).json(body);
@@ -48,23 +58,28 @@ async function handle(req, res) {
 
   if (!auth.ok) {
     const status = auth.status || 401;
+    const payload = {
+      code: status,
+      message: auth.message || '认证失败',
+      error: 'unauthorized',
+    };
     addLog({
       kind: 'api',
+      traceId,
       apiId: api.id,
       apiName: api.name,
       method,
       path: '/gw' + reqPath,
       status,
       duration: Date.now() - started,
+      subject: auth.identity?.subject || null,
       authError: auth.message,
+      request: requestDetails,
+      response: { status, body: compact(payload) },
       note: '认证未通过',
     });
     if (status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
-    return res.status(status).json({
-      code: status,
-      message: auth.message || '认证失败',
-      error: 'unauthorized',
-    });
+    return res.status(status).json(payload);
   }
 
   try {
@@ -86,6 +101,7 @@ async function handle(req, res) {
 
     addLog({
       kind: 'api',
+      traceId,
       apiId: api.id,
       apiName: api.name,
       method,
@@ -94,21 +110,34 @@ async function handle(req, res) {
       duration: result.ms ?? Date.now() - started,
       subject: auth.identity && auth.identity.subject,
       type: api.type,
+      request: { ...requestDetails, pathParams: compact(params) },
+      response: {
+        status: result.status,
+        body: compact(result.body),
+        upstreamStatus: result.upstreamStatus,
+      },
+      upstreamLogs: compact(result.logs),
+      note: result.status >= 400 ? '接口返回错误状态' : null,
     });
 
     res.status(result.status || 200).json(result.body);
   } catch (err) {
+    const payload = { code: 500, message: '执行异常: ' + err.message };
     addLog({
       kind: 'api',
+      traceId,
       apiId: api.id,
       apiName: api.name,
       method,
       path: '/gw' + reqPath,
       status: 500,
       duration: Date.now() - started,
+      subject: auth.identity?.subject || null,
+      request: requestDetails,
+      response: { status: 500, body: compact(payload) },
       note: err.message,
     });
-    res.status(500).json({ code: 500, message: '执行异常: ' + err.message });
+    res.status(500).json(payload);
   }
 }
 

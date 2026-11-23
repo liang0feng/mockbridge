@@ -10,9 +10,10 @@
 - **连接器**：在线脚本实现 `buildRequest`，可选 `fetchToken`（带缓存）与 `parseResponse`；支持相对地址与平台注入的 HTTP / 加解密工具。
 - **统一认证 SPI**：认证写成 `authenticate(ctx)` 脚本，API 与 MCP 各自选择插件，互不影响；内置 API Key、JWT(HS256)、MCP Token 与平台 Token。
 - **双协议大模型**：同时支持 OpenAI Chat Completions 与 Anthropic Messages，可在线测试连通性；Mock 数据与资源生成共用同一配置。
-- **技能与生成会话**：5 个内置技能驱动资源生成，可编辑并保留版本（内置/预置标记、历史版本随时启用）；会话持久保存消息、动作与生成资源。
+- **技能与生成会话**：5 个内置技能驱动资源生成；Agent Loop 通过 OpenAI/Anthropic 原生工具调用多步执行平台工具（最多 6 步），每一步与工具结果持久化；技能可编辑并保留版本（内置/预置标记、历史版本随时启用）。
+- **统一调用日志**：每次请求生成 `traceId`，网关、平台 API、MCP、Agent 工具与会话执行统一落盘；记录时间、方法/路径、状态、耗时、脱敏后的出入参，并提供日志平台 API 与 MCP 排错工具。
 - **MCP Server**：一组 API = 一个 `/mcp/<slug>` 端点；Streamable HTTP、无状态、认证可插拔；内置连通性检查走官方 MCP Client。
-- **平台能力 MCP**：`/mcp/platform` 暴露 19 个工具，AI 可直接创建 API、连接器、认证插件、MCP Server、文档，或运行资源生成技能。
+- **平台能力 MCP**：`/mcp/platform` 暴露 23 个工具，AI 可直接创建 API、连接器、认证插件、MCP Server、文档、运行技能，并查询调用日志与 trace 链路做排错。
 - **在线文档**：Markdown + Mermaid 流程图，草稿 / 上线；Vditor 编辑与预览，资源本地化，不依赖 CDN。
 - **版本兼容**：平台 API 固定 `/platform/v1`，v1 内只做兼容新增，破坏性变更进 v2；`/admin` 为兼容别名。
 
@@ -34,6 +35,7 @@ npm run dev
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
 | `MOCKBRIDGE_PORT` | 后端 / 网关 / MCP 端口 | `8790` |
+| `MOCKBRIDGE_DATA_DIR` | 运行数据目录（`db.json`），可用于隔离测试实例 | `server/data` |
 | `PORT` | 仅 Vite 开发服务器使用（预览环境会注入） | `5173` |
 
 生产预览：
@@ -61,7 +63,7 @@ npm start
 
 ## 平台对象规范
 
-`GET /platform/v1/spec` 返回机器可读的规范（对象字段、55 个端点、19 个 MCP 工具、版本策略与示例）。核心对象：
+`GET /platform/v1/spec` 返回机器可读的规范（对象字段、60 个端点、23 个 MCP 工具、版本策略与示例）。核心对象：
 
 | 对象 | 关键字段 |
 | --- | --- |
@@ -72,6 +74,7 @@ npm start
 | `Doc` | id, title, slug, content, status |
 | `Skill` | id, key, name, builtin, enabled, activeVersion, latestVersion, versions（含内置/预置标记） |
 | `Session` | id, title, skillId, skillVersion, messages, resources, lastSource |
+| `Log` | id, traceId, kind, method, path, status, duration, request, response |
 
 版本策略：
 
@@ -123,7 +126,11 @@ node scripts/platform-check.js
 
 - `node scripts/mcp-check.js`：检查业务 MCP 的握手、工具列表与调用；
 - `node scripts/llm-check.js`：本地模拟服务，验证 OpenAI 与 Anthropic 两种协议的请求/响应格式；
-- `node scripts/skill-check.js`：通过平台 MCP 调用 `platform_run_skill`，生成资源后自动清理。
+- `node scripts/agent-check.js`：本地模拟工具调用，验证 OpenAI / Anthropic 两种协议的 Agent Loop；
+- `node scripts/e2e-agent-check.js`：临时实例 + 模拟大模型，走真实 HTTP 会话，验证资源创建、traceId 链路与日志重启后持久化；
+- `node scripts/log-check.js`：通过平台 MCP 查询日志统计、trace 链路与单条详情；
+- `node scripts/skill-check.js`：通过平台 MCP 调用 `platform_run_skill`，生成资源后自动清理；
+- `node scripts/mock-llm.js`：启动本地模拟大模型（8901），无 API Key 也能演示 Agent Loop。
 
 ## AI 配置与资源生成
 
@@ -140,8 +147,18 @@ node scripts/platform-check.js
 **资源生成** 页面（`/studio`）：
 
 - 生成会话：绑定技能与版本快照，消息、JSON 动作、执行结果与资源引用全部持久化；支持重命名、删除、恢复查看。
-- 技能库：5 个内置技能（Mock API / MCP Server / 连接器 / 认证插件 / 一键业务 Demo）；编辑内容时生成新版本，不覆盖历史；版本可标记“内置 / 预置”，并可随时启用任意历史版本。
+- 技能库：左侧一级菜单「技能库」（或「资源生成 → 技能库」）内置 5 个技能（Mock API / MCP Server / 连接器 / 认证插件 / 一键业务 Demo）；编辑内容时生成新版本，不覆盖历史；版本可标记“内置 / 预置”，并可随时启用任意历史版本。
+- Agent Loop：一次会话消息内，模型通过原生工具调用多次执行 `platform_create_api` / `platform_create_mcp_server` / `platform_create_connector` / `platform_create_auth_plugin` / `platform_create_doc` 等平台工具，读取工具结果后继续决策；默认最多 6 步、每步 5 个工具。首步失败会回退一次性规划，再回退内置技能。
 - 所有技能与已创建的会话都通过 `/platform/v1/skills`、`/platform/v1/studio/sessions` 暴露，平台能力 MCP 提供 `platform_list_skills`、`platform_run_skill`。
+
+### 统一调用日志与排错
+
+每次 HTTP 请求都会在响应头返回 `x-trace-id`。网关、平台 API、MCP 工具、Agent 工具调用共享同一个 traceId（内部调用通过 `x-trace-id` 透传），日志持久化在 `server/data/db.json`，保留最近 1000 条。
+
+- UI「调用日志」：按 traceId / 类型 / 状态 / 路径过滤，查看完整链路时间线、请求参数、响应体、上游脚本日志。
+- 平台 API：`GET /logs`、`GET /logs/stats`、`GET /logs/{id}`、`GET /traces/{traceId}`。
+- 平台 MCP：`platform_list_logs`、`platform_get_log`、`platform_get_trace`、`platform_log_stats`，大模型可先看统计与错误，再按 traceId 定位链路。
+- 入参/出参会自动脱敏 `authorization`、`apiKey`、`token`、`secret`、`password` 等字段，并做长度与数组截断。
 
 ## 脚本契约
 
@@ -193,7 +210,8 @@ server/
   llm.js            OpenAI / Anthropic 双协议适配与连通性测试
   skills.js         技能与版本管理
   skill-defaults.js 内置技能定义
-  studio.js         资源生成会话、动作执行与结果持久化
+  studio.js         资源生成会话、Agent Loop、动作执行与结果持久化
+  logging.js        traceId、请求/响应脱敏、统一调用日志中间件
   ai.js             AI / 内置 Mock 数据生成
   upstream.js       内置模拟外部系统
   seed.js           演示数据

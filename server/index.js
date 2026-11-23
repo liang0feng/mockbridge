@@ -7,6 +7,7 @@ import { gatewayRouter } from './gateway.js';
 import { createAdminRouter } from './routes.js';
 import { handleMcpHttp } from './mcp.js';
 import { upstreamRouter } from './upstream.js';
+import { traceMiddleware, requestLogger } from './logging.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -21,9 +22,9 @@ app.use((req, res, next) => {
   res.setHeader(
     'Access-Control-Allow-Headers',
     req.headers['access-control-request-headers'] ||
-      'Content-Type, Authorization, x-api-key, x-mcp-token, x-demo-token, x-app-key, x-signature, x-timestamp, mcp-session-id, mcp-protocol-version'
+      'Content-Type, Authorization, x-api-key, x-mcp-token, x-demo-token, x-app-key, x-signature, x-timestamp, x-trace-id, x-platform-api-version, mcp-session-id, mcp-protocol-version'
   );
-  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, x-mockbridge-ms, x-auth-subject');
+  res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id, x-mockbridge-ms, x-auth-subject, x-trace-id, x-platform-api-version');
   res.setHeader('Access-Control-Max-Age', '86400');
   if (req.method === 'OPTIONS') return res.status(204).end();
   next();
@@ -31,6 +32,7 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+app.use(traceMiddleware());
 
 app.get('/health', (req, res) => {
   res.json({ ok: true, name: 'MockBridge', uptime: Math.round(process.uptime()) });
@@ -69,15 +71,45 @@ const platformVersion = (req, res, next) => {
   next();
 };
 
-app.use('/platform/v1', platformVersion, platformRouter);
+app.use(
+  '/platform/v1',
+  platformVersion,
+  requestLogger('platform', {
+    skip: (req) => {
+      const path = req.path;
+      return (
+        path.startsWith('/logs') ||
+        path.startsWith('/traces') ||
+        path === '/meta' ||
+        path === '/stats'
+      );
+    },
+  }),
+  platformRouter
+);
 
 // 兼容别名：UI 已全部使用 /platform/v1，这里仅保留历史路径
-app.use('/admin', (req, res, next) => {
-  res.setHeader('Deprecation', 'true');
-  res.setHeader('Link', '</platform/v1>; rel="successor-version"');
-  res.setHeader('X-Platform-Api-Version', 'v1');
-  next();
-}, platformRouter);
+app.use(
+  '/admin',
+  (req, res, next) => {
+    res.setHeader('Deprecation', 'true');
+    res.setHeader('Link', '</platform/v1>; rel="successor-version"');
+    res.setHeader('X-Platform-Api-Version', 'v1');
+    next();
+  },
+  requestLogger('platform', {
+    skip: (req) => {
+      const path = req.path;
+      return (
+        path.startsWith('/logs') ||
+        path.startsWith('/traces') ||
+        path === '/meta' ||
+        path === '/stats'
+      );
+    },
+  }),
+  platformRouter
+);
 
 /* ------------------------------ public docs ----------------------------- */
 

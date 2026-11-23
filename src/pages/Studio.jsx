@@ -49,10 +49,63 @@ const SKILL_ICONS = {
 };
 
 const SOURCE_LABEL = {
+  agent: 'Agent Loop',
+  'agent-partial': 'Agent Loop（中断）',
   llm: '大模型',
   builtin: '内置技能',
   'builtin-fallback': '内置技能（回退）',
 };
+
+function AgentSteps({ steps }) {
+  const list = Array.isArray(steps) ? steps : [];
+  const calls = list.reduce((acc, step) => acc.concat(step.calls || []), []);
+  const failed = calls.filter((call) => !call.ok).length;
+  if (!list.length) return null;
+
+  return (
+    <details className="agent-steps">
+      <summary>
+        Agent 步骤 · {list.length} 步 · {calls.length} 次工具调用
+        {failed ? ` · ${failed} 次失败` : ''}
+      </summary>
+      <div className="agent-steps-body">
+        {list.map((step) => (
+          <div className="agent-step" key={step.index}>
+            <div className="agent-step-head">
+              Step {step.index}
+              {step.text ? <span className="agent-step-text"> · {step.text.slice(0, 100)}</span> : null}
+            </div>
+            {(step.calls || []).map((call, index) => (
+              <div className="agent-call" key={index}>
+                <div className="row-between">
+                  <span className="mono" style={{ fontSize: 11.5 }}>{call.name}</span>
+                  <span className={call.ok ? 'chip ok' : 'chip danger'}>{call.ok ? '成功' : '失败'}</span>
+                </div>
+                <pre className="agent-pre">{JSON.stringify(call.args || {}, null, 2).slice(0, 1200)}</pre>
+                {call.ok ? (
+                  <div className="agent-result">
+                    {call.result?.name && <span>{call.result.name}</span>}
+                    {call.result?.endpoint && <span className="mono">{call.result.endpoint}</span>}
+                    {call.result?.summary && <span>{call.result.summary}</span>}
+                    {call.result?.records !== undefined && <span>{call.result.records} 条数据</span>}
+                    {call.result?.apis && <span>{call.result.apis.length} 个 API</span>}
+                    {call.result?.connectors && <span>{call.result.connectors.length} 个连接器</span>}
+                    {call.result?.authPlugins && <span>{call.result.authPlugins.length} 个认证插件</span>}
+                    {call.result?.mcpServers && <span>{call.result.mcpServers.length} 个 MCP Server</span>}
+                  </div>
+                ) : (
+                  <div className="hint" style={{ marginTop: 5, color: '#B92F2F' }}>
+                    {call.result?.error || '执行失败'}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
 
 function resultLink(result) {
   if (!result?.id) return null;
@@ -274,7 +327,12 @@ function SessionsTab() {
                 icon={<RobotOutlined style={{ fontSize: 26, color: 'var(--faint)' }} />}
                 title="选择一个会话开始"
                 desc="把业务描述交给技能，平台会创建 API、连接器、认证、MCP 或文档，并保留完整会话。"
-                action={<AddButton onClick={() => setNewOpen(true)}>新建生成会话</AddButton>}
+                action={
+                <div className="row" style={{ justifyContent: 'center' }}>
+                  <AddButton onClick={() => setNewOpen(true)}>新建生成会话</AddButton>
+                  <Button href="/skills">查看内置技能库</Button>
+                </div>
+              }
               />
             </div>
           ) : session.loading ? (
@@ -360,6 +418,7 @@ function SessionsTab() {
                           />
                         )}
                         <div className="msg-content">{msg.content}</div>
+                        <AgentSteps steps={msg.steps} />
                         {msg.results?.length > 0 && (
                           <div className="result-grid">
                             {msg.results.map((r, i) =>
@@ -501,7 +560,7 @@ function SessionsTab() {
 
 /* -------------------------------- skills -------------------------------- */
 
-function SkillsTab() {
+export function SkillsTab() {
   const { message, modal } = AntApp.useApp();
   const list = useApi(() => api.get('/platform/v1/skills'), []);
   const [selectedId, setSelectedId] = useState(null);

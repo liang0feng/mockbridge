@@ -10,6 +10,7 @@ import { all, find, addLog } from './store.js';
 import { runAuth } from './auth.js';
 import { executeApi, extractPathParams } from './executor.js';
 import { handlePlatformMcp } from './platform-mcp.js';
+import { logCall } from './logging.js';
 
 function typeOf(value) {
   if (value === null) return { type: 'string', nullable: true };
@@ -120,7 +121,7 @@ function mapToolArgs(api, args = {}) {
   return { params, query: {}, body: Object.keys(rest).length ? rest : undefined };
 }
 
-function createMcpServer(serverRec, authInfo) {
+function createMcpServer(serverRec, authInfo, traceId = null) {
   const srv = new Server(
     { name: serverRec.name, version: '1.0.0' },
     {
@@ -145,6 +146,16 @@ function createMcpServer(serverRec, authInfo) {
     const args = request.params.arguments || {};
     const tool = byName.get(toolName);
     if (!tool) {
+      logCall({
+        kind: 'mcp',
+        traceId,
+        mcpServer: serverRec.name,
+        toolName,
+        status: 404,
+        request: { arguments: args },
+        response: { error: '未知工具' },
+        note: '未知工具',
+      });
       return {
         content: [{ type: 'text', text: `未知工具: ${toolName}` }],
         isError: true,
@@ -152,6 +163,16 @@ function createMcpServer(serverRec, authInfo) {
     }
     const api = find('apis', tool.apiId);
     if (!api) {
+      logCall({
+        kind: 'mcp',
+        traceId,
+        mcpServer: serverRec.name,
+        toolName,
+        status: 404,
+        request: { arguments: args },
+        response: { error: 'API 不存在或已删除' },
+        note: 'API 不存在或已删除',
+      });
       return { content: [{ type: 'text', text: 'API 不存在或已删除' }], isError: true };
     }
 
@@ -165,6 +186,7 @@ function createMcpServer(serverRec, authInfo) {
       );
       addLog({
         kind: 'mcp',
+        traceId,
         apiId: api.id,
         apiName: api.name,
         mcpServer: serverRec.name,
@@ -172,6 +194,13 @@ function createMcpServer(serverRec, authInfo) {
         status: result.status,
         duration: Date.now() - started,
         subject: authInfo && authInfo.subject,
+        request: { arguments: args },
+        response: {
+          status: result.status,
+          body: result.body,
+          upstreamStatus: result.upstreamStatus,
+        },
+        upstreamLogs: result.logs,
       });
       return {
         content: [
@@ -188,12 +217,16 @@ function createMcpServer(serverRec, authInfo) {
     } catch (err) {
       addLog({
         kind: 'mcp',
+        traceId,
         apiId: api.id,
         apiName: api.name,
         mcpServer: serverRec.name,
         toolName,
         status: 500,
         duration: Date.now() - started,
+        subject: authInfo && authInfo.subject,
+        request: { arguments: args },
+        response: { error: err.message },
         note: err.message,
       });
       return {
@@ -214,6 +247,7 @@ export async function handleMcpHttp(req, res, slug) {
     return handlePlatformMcp(req, res);
   }
 
+  const traceId = req.traceId || null;
   const serverRec = all('mcpServers').find((s) => s.slug === slug);
 
   const jsonRpcError = (status, message) => {
@@ -250,15 +284,18 @@ export async function handleMcpHttp(req, res, slug) {
   if (!auth.ok) {
     addLog({
       kind: 'mcp',
+      traceId,
       mcpServer: serverRec.name,
       status: auth.status || 401,
+      request: { query: req.query || {}, body: req.body },
+      response: { error: auth.message || 'MCP 认证失败' },
       note: 'MCP 认证未通过: ' + (auth.message || ''),
     });
     if ((auth.status || 401) === 401) res.setHeader('WWW-Authenticate', 'Bearer');
     return jsonRpcError(auth.status || 401, auth.message || 'MCP 认证失败');
   }
 
-  const srv = createMcpServer(serverRec, auth.identity);
+  const srv = createMcpServer(serverRec, auth.identity, traceId);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

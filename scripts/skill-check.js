@@ -1,3 +1,4 @@
+import { resolvePlatformToken } from './resolve-token.js';
 /**
  * 平台技能检查：通过平台能力 MCP 调用 platform_run_skill 生成资源，并清理本次产物。
  *   node scripts/skill-check.js
@@ -6,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const MCP_URL = process.argv[2] || 'http://127.0.0.1:8790/mcp/platform';
-const TOKEN = process.argv[3] || 'platform-demo-token';
+const TOKEN = await resolvePlatformToken(process.argv[3]);
 const SKILL = process.argv[4] || 'mock-api';
 const API_BASE = 'http://127.0.0.1:8790/platform/v1';
 

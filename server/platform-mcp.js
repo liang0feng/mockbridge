@@ -7,6 +7,7 @@ import {
 import { find, all, addLog } from './store.js';
 import { runAuth } from './auth.js';
 import { buildPlatformSpec, PLATFORM_MCP_TOOLS } from './platform-spec.js';
+import { logCall } from './logging.js';
 
 const PORT = process.env.MOCKBRIDGE_PORT || 8790;
 const PUBLIC_BASE = `http://localhost:${PORT}`;
@@ -271,11 +272,36 @@ const handlers = {
       notice: assistant?.notice || null,
       results: assistant?.results || [],
       resources: result.resources || [],
+      agentSteps: assistant?.steps?.length || 0,
+      toolCalls: assistant?.meta?.toolCalls || 0,
     };
+  },
+
+  async platform_list_logs(args = {}) {
+    const params = new URLSearchParams();
+    for (const key of ['traceId', 'kind', 'status', 'path', 'since']) {
+      if (args[key] !== undefined && args[key] !== null && args[key] !== '') {
+        params.set(key, String(args[key]));
+      }
+    }
+    params.set('limit', String(args.limit || 50));
+    return papi('/logs?' + params.toString());
+  },
+
+  async platform_get_log(args) {
+    return papi(`/logs/${encodeURIComponent(args.id)}`);
+  },
+
+  async platform_get_trace(args) {
+    return papi(`/traces/${encodeURIComponent(args.traceId)}`);
+  },
+
+  async platform_log_stats() {
+    return papi('/logs/stats');
   },
 };
 
-function createPlatformServer(auth) {
+function createPlatformServer(auth, traceId = null) {
   const srv = new Server(
     { name: 'MockBridge Platform', version: '1.0.0' },
     {
@@ -292,6 +318,16 @@ function createPlatformServer(auth) {
     const args = request.params.arguments || {};
     const handler = handlers[toolName];
     if (!handler) {
+      logCall({
+        kind: 'mcp',
+        traceId,
+        mcpServer: '平台能力 MCP',
+        toolName,
+        status: 404,
+        request: { arguments: args },
+        response: { error: '未知平台工具' },
+        note: '未知平台工具',
+      });
       return { content: [{ type: 'text', text: `未知平台工具: ${toolName}` }], isError: true };
     }
     const started = Date.now();
@@ -299,11 +335,14 @@ function createPlatformServer(auth) {
       const result = await handler(args, { auth });
       addLog({
         kind: 'mcp',
+        traceId,
         mcpServer: '平台能力 MCP',
         toolName,
         status: 200,
         duration: Date.now() - started,
         subject: auth && auth.subject,
+        request: { arguments: args },
+        response: result,
       });
       return {
         content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
@@ -311,10 +350,14 @@ function createPlatformServer(auth) {
     } catch (err) {
       addLog({
         kind: 'mcp',
+        traceId,
         mcpServer: '平台能力 MCP',
         toolName,
         status: 500,
         duration: Date.now() - started,
+        subject: auth && auth.subject,
+        request: { arguments: args },
+        response: { error: err.message },
         note: err.message,
       });
       return { content: [{ type: 'text', text: '平台工具执行失败: ' + err.message }], isError: true };
@@ -329,6 +372,7 @@ function createPlatformServer(auth) {
  * 复用统一认证 SPI（auth_platform），工具直接操作平台资源。
  */
 export async function handlePlatformMcp(req, res) {
+  const traceId = req.traceId || null;
   const jsonRpcError = (status, message) => {
     if (res.headersSent) return;
     res.status(status).json({ jsonrpc: '2.0', error: { code: -32001, message }, id: null });
@@ -362,15 +406,18 @@ export async function handlePlatformMcp(req, res) {
   if (!auth.ok) {
     addLog({
       kind: 'mcp',
+      traceId,
       mcpServer: '平台能力 MCP',
       status: auth.status || 401,
+      request: { query: req.query || {}, body: req.body },
+      response: { error: auth.message || '平台 MCP 认证失败' },
       note: '认证未通过: ' + (auth.message || ''),
     });
     if ((auth.status || 401) === 401) res.setHeader('WWW-Authenticate', 'Bearer');
     return jsonRpcError(auth.status || 401, auth.message || '平台 MCP 认证失败');
   }
 
-  const srv = createPlatformServer(auth.identity);
+  const srv = createPlatformServer(auth.identity, traceId);
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,

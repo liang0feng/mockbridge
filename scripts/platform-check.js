@@ -1,3 +1,4 @@
+import { resolvePlatformToken } from './resolve-token.js';
 /**
  * 平台能力 MCP 检查：通过官方 MCP Client 生成 API 与 MCP Server。
  *   node scripts/platform-check.js
@@ -6,7 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 const url = new URL(process.argv[2] || 'http://127.0.0.1:8790/mcp/platform');
-const token = process.argv[3] || 'platform-demo-token';
+const token = await resolvePlatformToken(process.argv[3]);
 
 const transport = new StreamableHTTPClientTransport(url, {
   requestInit: { headers: { Authorization: 'Bearer ' + token } },

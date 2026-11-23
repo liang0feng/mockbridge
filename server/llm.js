@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { getSettings } from './store.js';
 
 export const PROTOCOLS = ['openai', 'anthropic'];
@@ -34,25 +35,6 @@ export function endpointFor(llm) {
   return raw + '/chat/completions';
 }
 
-function normalizeMessages(messages = []) {
-  const cleaned = [];
-  for (const msg of messages) {
-    if (!msg) continue;
-    const role = msg.role === 'assistant' ? 'assistant' : 'user';
-    const content = typeof msg.content === 'string' ? msg.content.trim() : String(msg.content ?? '').trim();
-    if (!content) continue;
-    if (cleaned.length && cleaned[cleaned.length - 1].role === role) {
-      cleaned[cleaned.length - 1].content += '\n\n' + content;
-    } else {
-      cleaned.push({ role, content });
-    }
-  }
-  if (cleaned.length && cleaned[0].role === 'assistant') {
-    cleaned.unshift({ role: 'user', content: '继续。' });
-  }
-  return cleaned;
-}
-
 function pickLLM(override = {}) {
   const stored = normalizeLLM(getSettings().llm || {});
   const merged = { ...stored };
@@ -64,7 +46,140 @@ function pickLLM(override = {}) {
 }
 
 /**
+ * 内部消息格式：
+ *   { role: 'user'|'assistant', content, toolCalls?: [{id,name,args}] }
+ *   { role: 'tool', toolCallId, name, content, isError }
+ */
+function sanitizeHistory(messages = []) {
+  const out = [];
+  for (const msg of messages) {
+    if (!msg) continue;
+    if (msg.role === 'tool') {
+      out.push({
+        role: 'tool',
+        toolCallId: String(msg.toolCallId || msg.tool_call_id || `tool_${randomUUID().slice(0, 8)}`),
+        name: msg.name || '',
+        content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? ''),
+        isError: Boolean(msg.isError),
+      });
+      continue;
+    }
+    const role = msg.role === 'assistant' ? 'assistant' : 'user';
+    const content = typeof msg.content === 'string' ? msg.content.trim() : String(msg.content ?? '');
+    const toolCalls = Array.isArray(msg.toolCalls)
+      ? msg.toolCalls
+          .filter((call) => call && call.name)
+          .map((call) => ({
+            id: String(call.id || `call_${randomUUID().slice(0, 8)}`),
+            name: String(call.name),
+            args: call.args && typeof call.args === 'object' ? call.args : {},
+          }))
+      : [];
+    if (!content && !toolCalls.length) continue;
+    out.push({ role, content, toolCalls });
+  }
+  if (out.length && out[0].role === 'assistant') {
+    out.unshift({ role: 'user', content: '继续。' });
+  }
+  return out;
+}
+
+function toOpenAIMessages(history, system) {
+  const out = system ? [{ role: 'system', content: system }] : [];
+  for (const m of history) {
+    if (m.role === 'tool') {
+      out.push({ role: 'tool', tool_call_id: m.toolCallId, content: m.content });
+      continue;
+    }
+    if (m.role === 'assistant') {
+      const msg = { role: 'assistant', content: m.content || '' };
+      if (m.toolCalls.length) {
+        msg.tool_calls = m.toolCalls.map((call) => ({
+          id: call.id,
+          type: 'function',
+          function: { name: call.name, arguments: JSON.stringify(call.args || {}) },
+        }));
+      }
+      out.push(msg);
+      continue;
+    }
+    out.push({ role: 'user', content: m.content });
+  }
+  return out;
+}
+
+function toAnthropicMessages(history) {
+  const out = [];
+  let i = 0;
+  while (i < history.length) {
+    const m = history[i];
+    if (m.role === 'tool') {
+      const blocks = [];
+      while (i < history.length && history[i].role === 'tool') {
+        const r = history[i];
+        const block = { type: 'tool_result', tool_use_id: r.toolCallId, content: r.content };
+        if (r.isError) block.is_error = true;
+        blocks.push(block);
+        i += 1;
+      }
+      const prev = out[out.length - 1];
+      if (prev && prev.role === 'user') {
+        if (Array.isArray(prev.content)) prev.content.push(...blocks);
+        else prev.content += '\n\n' + blocks.map((b) => b.content).join('\n');
+      } else {
+        out.push({ role: 'user', content: blocks });
+      }
+      continue;
+    }
+    if (m.role === 'assistant') {
+      const blocks = [];
+      if (m.content) blocks.push({ type: 'text', text: m.content });
+      for (const call of m.toolCalls) {
+        blocks.push({ type: 'tool_use', id: call.id, name: call.name, input: call.args || {} });
+      }
+      const prev = out[out.length - 1];
+      if (prev && prev.role === 'assistant') prev.content.push(...blocks);
+      else out.push({ role: 'assistant', content: blocks });
+      i += 1;
+      continue;
+    }
+    const prev = out[out.length - 1];
+    if (prev && prev.role === 'user') {
+      if (Array.isArray(prev.content)) prev.content.push({ type: 'text', text: m.content });
+      else prev.content += '\n\n' + m.content;
+    } else {
+      out.push({ role: 'user', content: m.content });
+    }
+    i += 1;
+  }
+  if (out.length && out[0].role === 'assistant') {
+    out.unshift({ role: 'user', content: '继续。' });
+  }
+  return out;
+}
+
+function openAITools(tools = []) {
+  return tools.map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description || '',
+      parameters: tool.inputSchema || { type: 'object', properties: {} },
+    },
+  }));
+}
+
+function anthropicTools(tools = []) {
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description || '',
+    input_schema: tool.inputSchema || { type: 'object', properties: {} },
+  }));
+}
+
+/**
  * 统一对话入口：自动适配 OpenAI Chat Completions 与 Anthropic Messages。
+ * 支持工具调用（agent loop）与内部 tool 消息格式。
  */
 export async function chat(messages, opts = {}) {
   const llm = pickLLM(opts.config || {});
@@ -72,9 +187,10 @@ export async function chat(messages, opts = {}) {
   if (!llm.model) throw new Error('未配置模型名称');
 
   const started = Date.now();
-  const history = normalizeMessages(messages);
+  const history = sanitizeHistory(messages);
   if (!history.length) throw new Error('消息不能为空');
 
+  const tools = Array.isArray(opts.tools) ? opts.tools : [];
   const url = endpointFor(llm);
   const headers = { 'content-type': 'application/json' };
   let body;
@@ -86,18 +202,19 @@ export async function chat(messages, opts = {}) {
       model: llm.model,
       max_tokens: Math.max(64, Math.min(Number(opts.maxTokens) || llm.maxTokens, 16384)),
       temperature: Number.isFinite(Number(opts.temperature)) ? Number(opts.temperature) : llm.temperature,
-      messages: history,
+      messages: toAnthropicMessages(history),
     };
     if (opts.system) body.system = opts.system;
+    if (tools.length) body.tools = anthropicTools(tools);
   } else {
     if (llm.apiKey) headers.authorization = 'Bearer ' + llm.apiKey;
-    const list = opts.system ? [{ role: 'system', content: opts.system }, ...history] : history;
     body = {
       model: llm.model,
       temperature: Number.isFinite(Number(opts.temperature)) ? Number(opts.temperature) : llm.temperature,
       max_tokens: Math.max(64, Math.min(Number(opts.maxTokens) || llm.maxTokens, 16384)),
-      messages: list,
+      messages: toOpenAIMessages(history, opts.system),
     };
+    if (tools.length) body.tools = openAITools(tools);
   }
 
   const res = await fetch(url, {
@@ -119,24 +236,50 @@ export async function chat(messages, opts = {}) {
   }
 
   let content = '';
+  const toolCalls = [];
+  let finishReason = null;
+
   if (llm.protocol === 'anthropic') {
-    content = (data.content || [])
-      .filter((block) => block && block.type === 'text')
-      .map((block) => block.text || '')
-      .join('\n')
-      .trim();
+    for (const block of data.content || []) {
+      if (!block) continue;
+      if (block.type === 'text') content += (content ? '\n' : '') + (block.text || '');
+      if (block.type === 'tool_use') {
+        toolCalls.push({
+          id: String(block.id || `tool_${randomUUID().slice(0, 8)}`),
+          name: String(block.name || ''),
+          args: block.input && typeof block.input === 'object' ? block.input : {},
+        });
+      }
+    }
+    finishReason = data.stop_reason || null;
   } else {
-    const raw = data.choices && data.choices[0] && data.choices[0].message
-      ? data.choices[0].message.content
-      : '';
+    const message = data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message : {};
+    const raw = message.content;
     content = Array.isArray(raw) ? raw.map((part) => part.text || '').join('') : String(raw || '');
-    content = content.trim();
+    for (const call of message.tool_calls || []) {
+      let args = {};
+      try {
+        const parsed = JSON.parse(call.function?.arguments || '{}');
+        args = parsed && typeof parsed === 'object' ? parsed : {};
+      } catch {
+        args = {};
+      }
+      toolCalls.push({
+        id: String(call.id || `call_${randomUUID().slice(0, 8)}`),
+        name: String(call.function?.name || ''),
+        args,
+      });
+    }
+    finishReason = data.choices && data.choices[0] ? data.choices[0].finish_reason || null : null;
   }
 
-  if (!content) throw new Error('大模型响应为空');
+  content = content.trim();
+  if (!content && !toolCalls.length) throw new Error('大模型响应为空');
 
   return {
     text: content,
+    toolCalls,
+    finishReason,
     ms: Date.now() - started,
     protocol: llm.protocol,
     model: llm.model,

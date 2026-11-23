@@ -8,10 +8,12 @@ import {
   DashboardOutlined,
   DeploymentUnitOutlined,
   ExperimentOutlined,
+  FileSearchOutlined,
   FileTextOutlined,
   MenuOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
+  StarOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
@@ -32,6 +34,8 @@ import PublicDoc from './pages/PublicDoc.jsx';
 import Settings from './pages/Settings.jsx';
 import Platform from './pages/Platform.jsx';
 import Studio from './pages/Studio.jsx';
+import Skills from './pages/Skills.jsx';
+import Logs from './pages/Logs.jsx';
 
 const NAV = [
   { key: '/', icon: <DashboardOutlined />, label: '概览' },
@@ -40,7 +44,9 @@ const NAV = [
   { key: '/auth', icon: <SafetyCertificateOutlined />, label: '认证 SPI' },
   { key: '/servers', icon: <ThunderboltOutlined />, label: 'MCP Server' },
   { key: '/studio', icon: <ExperimentOutlined />, label: '资源生成' },
+  { key: '/skills', icon: <StarOutlined />, label: '技能库' },
   { key: '/platform', icon: <CodeOutlined />, label: '开放能力' },
+  { key: '/logs', icon: <FileSearchOutlined />, label: '调用日志' },
   { key: '/docs', icon: <FileTextOutlined />, label: '文档中心' },
   { key: '/settings', icon: <SettingOutlined />, label: '设置' },
 ];
@@ -70,7 +76,9 @@ function currentPage(pathname) {
   if (pathname.startsWith('/servers/')) return { key: '/servers', title: 'MCP Server 配置', crumb: 'MCP / 工具与认证' };
   if (pathname === '/servers') return { key: '/servers', title: 'MCP Server', crumb: '一个端点，一组工具' };
   if (pathname === '/studio') return { key: '/studio', title: '资源生成', crumb: '技能驱动的 AI 生成与历史会话' };
+  if (pathname === '/skills') return { key: '/skills', title: '技能库', crumb: '内置与自定义技能、版本历史' };
   if (pathname === '/platform') return { key: '/platform', title: '开放能力', crumb: '平台 API 与 MCP 规范' };
+  if (pathname === '/logs') return { key: '/logs', title: '调用日志', crumb: 'traceId 链路与出入参' };
   if (pathname === '/docs/new') return { key: '/docs', title: '新建文档', crumb: '文档中心' };
   if (pathname.startsWith('/docs/')) return { key: '/docs', title: '文档编辑', crumb: '文档中心 / 在线编辑' };
   if (pathname === '/docs') return { key: '/docs', title: '文档中心', crumb: 'Markdown 预览、编辑与发布' };
@@ -86,6 +94,24 @@ function AdminLayout({ children }) {
   const publicMeta = useApi(() => api.get('/public/meta'), []);
 
   const page = useMemo(() => currentPage(location.pathname), [location.pathname]);
+  const skillCount = meta.data?.counts?.skills;
+  const navItems = useMemo(
+    () =>
+      NAV.map((item) =>
+        item.key === '/skills'
+          ? {
+              ...item,
+              label: (
+                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                  <span>{item.label}</span>
+                  <span className="nav-count">{skillCount ?? 5}</span>
+                </span>
+              ),
+            }
+          : item
+      ),
+    [skillCount]
+  );
   const baseUrl = meta.data?.directBaseUrl || 'http://localhost:8790';
   const port = meta.data?.port || 8790;
   const firstDoc = publicMeta.data?.docs?.[0]?.slug;
@@ -116,7 +142,7 @@ function AdminLayout({ children }) {
           theme="dark"
           mode="inline"
           selectedKeys={[page.key]}
-          items={NAV}
+          items={navItems}
           onClick={({ key }) => navigate(key)}
           style={{ flex: 1, overflowY: 'auto' }}
         />
@@ -205,7 +231,9 @@ export default function App() {
         <Route path="/servers/new" element={<McpEditor />} />
         <Route path="/servers/:id" element={<McpEditor />} />
         <Route path="/studio" element={<Studio />} />
+        <Route path="/skills" element={<Skills />} />
         <Route path="/platform" element={<Platform />} />
+        <Route path="/logs" element={<Logs />} />
         <Route path="/docs" element={<DocsList />} />
         <Route path="/docs/new" element={<DocEditor />} />
         <Route path="/docs/:id" element={<DocEditor />} />

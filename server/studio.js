@@ -2,6 +2,8 @@ import { all, find, insert, update, remove, uid, addLog, getSettings } from './s
 import { chat, extractJSON, normalizeLLM } from './llm.js';
 import { activeVersionOf, resolveSkill } from './skills.js';
 import { generateMockData } from './ai.js';
+import { PLATFORM_MCP_TOOLS } from './platform-spec.js';
+import { logCall } from './logging.js';
 
 const PORT = process.env.MOCKBRIDGE_PORT || 8790;
 const PUBLIC_BASE = `http://localhost:${PORT}`;
@@ -40,10 +42,12 @@ const ACTION_GUIDE = `你必须只输出一个 JSON 对象，结构如下：
 - 引用已有资源时使用 apiNames / authPluginName / connectorName，不要猜测不存在的 ID。
 - 不要在 JSON 之外输出任何内容，不要使用 Markdown 代码块。`;
 
-function papi(path, { method = 'GET', body } = {}) {
+function papi(path, { method = 'GET', body, traceId } = {}) {
+  const headers = { 'content-type': 'application/json' };
+  if (traceId) headers['x-trace-id'] = traceId;
   return fetch(API_BASE + path, {
     method,
-    headers: { 'content-type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   }).then(async (res) => {
     const text = await res.text();
@@ -92,6 +96,37 @@ function uniqueMcpSlug(base) {
   return slug.slice(0, 48);
 }
 
+const AGENT_GUIDE = `你现在以 Agent Loop 模式工作：可以调用平台工具，真实创建或更新资源。
+
+规则：
+- 工具调用会立即执行并返回 JSON 结果；根据结果决定下一步，不要编造资源 ID。
+- 先按需调用 platform_list_apis / platform_list_connectors / platform_list_auth_plugins / platform_list_mcp_servers 了解现状。
+- 创建 MCP Server 时，把 platform_create_api 返回的 API id 放进 apiIds；MCP 认证默认 authPluginId = "auth_mcp_token"，authConfig.token = "mcp-demo-token"。
+- 需要验证接口时调用 platform_test_api。
+- 每次最多调用 5 个工具，总步数最多 6 步；不要删除资源，不要修改与任务无关的资源。
+- 技能内容里如果写了“输出 JSON 动作”，在 Agent Loop 模式下忽略该格式，改为调用对应工具。
+- 任务完成后再用 1-3 句中文总结创建了什么、访问地址在哪里，然后停止调用工具。`;
+
+const AGENT_TOOL_NAMES = new Set([
+  'platform_list_apis',
+  'platform_list_connectors',
+  'platform_list_auth_plugins',
+  'platform_list_mcp_servers',
+  'platform_create_api',
+  'platform_update_api',
+  'platform_create_connector',
+  'platform_create_auth_plugin',
+  'platform_create_mcp_server',
+  'platform_create_doc',
+  'platform_test_api',
+]);
+
+const AGENT_TOOLS = PLATFORM_MCP_TOOLS.filter((tool) => AGENT_TOOL_NAMES.has(tool.name)).map((tool) => ({
+  name: tool.name,
+  description: tool.description,
+  inputSchema: tool.inputSchema,
+}));
+
 function catalog(session) {
   const apis = all('apis')
     .slice(0, 25)
@@ -109,10 +144,10 @@ function catalog(session) {
   ].join('\n');
 }
 
-function buildSystem(session) {
+function buildSystem(session, agentMode = false) {
   return [
-    '你是 MockBridge 的资源生成助手。根据用户需求，通过动作在平台上创建/更新资源，并给出简短说明。',
-    ACTION_GUIDE,
+    '你是 MockBridge 的资源生成助手。根据用户需求，在平台上创建/更新资源，并给出简短说明。',
+    agentMode ? AGENT_GUIDE : ACTION_GUIDE,
     `当前技能：${session.skillName}（v${session.skillVersion}）\n${session.skillContent}`,
     '平台当前资源（供引用）：\n' + catalog(session),
   ].join('\n\n');
@@ -351,7 +386,9 @@ async function executeAction(action, ctx) {
   const type = String(action.type || '');
 
   if (type === 'create_api') {
-    const connector = findByName('connectors', action.connectorName, ctx.connectors);
+    const connector =
+      findByName('connectors', action.connectorName, ctx.connectors) ||
+      (action.connectorId ? find('connectors', action.connectorId) : null);
     const authPlugin =
       findByName('authPlugins', action.authPluginName, ctx.authPlugins) ||
       (action.authPluginId ? find('authPlugins', action.authPluginId) : null);
@@ -365,7 +402,8 @@ async function executeAction(action, ctx) {
       generated = dataset.length;
     }
 
-    const isConnector = Boolean(action.connectorName);
+    const isConnector =
+      action.connectorType === 'connector' || Boolean(action.connectorName) || Boolean(action.connectorId);
     if (isConnector && !connector) {
       throw new Error(`连接器不存在: ${action.connectorName}`);
     }
@@ -395,7 +433,7 @@ async function executeAction(action, ctx) {
             idField: 'id',
           },
     };
-    const created = await papi('/apis', { method: 'POST', body: payload });
+    const created = await papi('/apis', { method: 'POST', body: payload, traceId: ctx.traceId });
     ctx.apis.push(created);
     return {
       type,
@@ -420,6 +458,7 @@ async function executeAction(action, ctx) {
         config: action.config || {},
         enabled: true,
       },
+      traceId: ctx.traceId,
     });
     ctx.connectors.push(created);
     return { type, ok: true, id: created.id, name: created.name, summary: '连接器已创建' };
@@ -436,6 +475,7 @@ async function executeAction(action, ctx) {
         defaultConfig: action.defaultConfig || {},
         enabled: true,
       },
+      traceId: ctx.traceId,
     });
     ctx.authPlugins.push(created);
     return { type, ok: true, id: created.id, name: created.name, summary: '认证插件已创建' };
@@ -474,6 +514,7 @@ async function executeAction(action, ctx) {
         authConfig: action.authConfig || {},
         enabled: true,
       },
+      traceId: ctx.traceId,
     });
     ctx.servers.push(created);
     return {
@@ -496,10 +537,11 @@ async function executeAction(action, ctx) {
         summary: action.summary || '',
         slug: action.slug || '',
       },
+      traceId: ctx.traceId,
     });
     let doc = created;
     if (action.publish) {
-      doc = await papi(`/docs/${encodeURIComponent(created.id)}/publish`, { method: 'POST' });
+      doc = await papi(`/docs/${encodeURIComponent(created.id)}/publish`, { method: 'POST', traceId: ctx.traceId });
     }
     ctx.docs.push(doc);
     return {
@@ -514,7 +556,7 @@ async function executeAction(action, ctx) {
   }
 
   if (type === 'update_api') {
-    const existing = await papi(`/apis/${encodeURIComponent(action.id)}`);
+    const existing = await papi(`/apis/${encodeURIComponent(action.id)}`, { traceId: ctx.traceId });
     const mock = existing.mock ? { ...existing.mock } : null;
     if (mock && action.mockData !== undefined) mock.dataset = action.mockData;
     const updated = await papi(`/apis/${encodeURIComponent(action.id)}`, {
@@ -536,6 +578,7 @@ async function executeAction(action, ctx) {
         mcpInputSchema: existing.mcpInputSchema || null,
         mock: existing.type === 'mock' ? mock : null,
       },
+      traceId: ctx.traceId,
     });
     return { type, ok: true, id: updated.id, name: updated.name, summary: '接口已更新' };
   }
@@ -543,8 +586,8 @@ async function executeAction(action, ctx) {
   throw new Error(`不支持的动作类型: ${type}`);
 }
 
-async function executeActions(actions, session) {
-  const ctx = { apis: [], connectors: [], authPlugins: [], servers: [], docs: [] };
+async function executeActions(actions, session, traceId = null) {
+  const ctx = { apis: [], connectors: [], authPlugins: [], servers: [], docs: [], traceId };
   const results = [];
   for (const action of actions.slice(0, 10)) {
     try {
@@ -555,6 +598,313 @@ async function executeActions(actions, session) {
     }
   }
   return { results, ctx };
+}
+
+async function executeAgentTool(name, args = {}, ctx = {}) {
+  if (name === 'platform_list_apis') {
+    return {
+      ok: true,
+      apis: all('apis')
+        .slice(0, 50)
+        .map((a) => ({
+          id: a.id,
+          name: a.name,
+          method: a.method,
+          path: a.path,
+          type: a.type,
+          toolName: a.toolName,
+          authPluginId: a.authPluginId,
+        })),
+    };
+  }
+
+  if (name === 'platform_list_connectors') {
+    return {
+      ok: true,
+      connectors: all('connectors').map((c) => ({ id: c.id, name: c.name, enabled: c.enabled !== false })),
+    };
+  }
+
+  if (name === 'platform_list_auth_plugins') {
+    return {
+      ok: true,
+      authPlugins: all('authPlugins').map((p) => ({
+        id: p.id,
+        name: p.name,
+        type: p.type,
+        enabled: p.enabled !== false,
+      })),
+    };
+  }
+
+  if (name === 'platform_list_mcp_servers') {
+    return {
+      ok: true,
+      mcpServers: all('mcpServers').map((s) => ({
+        id: s.id,
+        name: s.name,
+        slug: s.slug,
+        apiIds: s.apiIds,
+        authPluginId: s.authPluginId,
+        enabled: s.enabled !== false,
+      })),
+    };
+  }
+
+  if (name === 'platform_create_api') {
+    const rest = { ...args };
+    const apiType = rest.type;
+    delete rest.type;
+    if (apiType === 'connector') rest.connectorType = 'connector';
+    return executeAction({ ...rest, type: 'create_api' }, ctx);
+  }
+
+  if (name === 'platform_update_api') {
+    return executeAction({ ...args, type: 'update_api' }, ctx);
+  }
+
+  if (name === 'platform_create_connector') {
+    return executeAction({ ...args, type: 'create_connector' }, ctx);
+  }
+
+  if (name === 'platform_create_auth_plugin') {
+    const pluginType = args.pluginType || (args.type === 'mcp' ? 'mcp' : 'api');
+    const rest = { ...args };
+    delete rest.type;
+    delete rest.pluginType;
+    return executeAction({ ...rest, type: 'create_auth_plugin', pluginType }, ctx);
+  }
+
+  if (name === 'platform_create_mcp_server') {
+    const apiIds =
+      Array.isArray(args.apiIds) && args.apiIds.length
+        ? args.apiIds
+        : ctx.apis.map((a) => a.id);
+    let authPluginId = args.authPluginId;
+    let authConfig = args.authConfig;
+    if (!authPluginId && find('authPlugins', 'auth_mcp_token')) {
+      authPluginId = 'auth_mcp_token';
+      authConfig = authConfig || { token: 'mcp-demo-token' };
+    }
+    return executeAction(
+      {
+        ...args,
+        apiIds,
+        authPluginId,
+        authConfig,
+        includeCreatedApis: args.includeCreatedApis !== false,
+        type: 'create_mcp_server',
+      },
+      ctx
+    );
+  }
+
+  if (name === 'platform_create_doc') {
+    return executeAction({ ...args, type: 'create_doc' }, ctx);
+  }
+
+  if (name === 'platform_test_api') {
+    const result = await papi(`/apis/${encodeURIComponent(args.id)}/execute`, {
+      method: 'POST',
+      body: { query: args.query || {}, body: args.body, withAuth: false },
+      traceId: ctx.traceId,
+    });
+    return { ok: result.ok !== false, type: 'test_api', ...result };
+  }
+
+  throw new Error('未知工具: ' + name);
+}
+
+/**
+ * Agent Loop：模型原生工具调用 → 执行平台工具 → 结果回灌 → 继续，直到不再调用工具。
+ * 每一步、每次工具调用都会写入会话，便于排查。
+ */
+export async function runAgentLoop({ session, messages, config, maxSteps = 6, traceId = null, noPersistLogs = false }) {
+  const ctx = { apis: [], connectors: [], authPlugins: [], servers: [], docs: [], traceId };
+  const persistLog = noPersistLogs ? () => {} : logCall;
+  const steps = [];
+  const internal = messages.map((m) => ({ role: m.role, content: m.content }));
+  let finalText = '';
+  let lastText = '';
+  let notice = null;
+  let interrupted = false;
+  let maxReached = false;
+  let meta = {};
+  const started = Date.now();
+
+  for (let stepIndex = 0; stepIndex < maxSteps; stepIndex += 1) {
+    let response;
+    try {
+      response = await chat(internal, {
+        system: buildSystem(session, true),
+        tools: AGENT_TOOLS,
+        temperature: 0.2,
+        maxTokens: 4096,
+        timeout: 90000,
+        config,
+      });
+    } catch (err) {
+      if (steps.length === 0) throw err;
+      interrupted = true;
+      notice = `Agent Loop 在第 ${stepIndex + 1} 步中断：${err.message}。已创建部分资源，可继续发消息。`;
+      break;
+    }
+
+    meta = { protocol: response.protocol, model: response.model };
+    const calls = Array.isArray(response.toolCalls) ? response.toolCalls : [];
+    const step = { index: stepIndex + 1, text: response.text || '', calls: [] };
+    steps.push(step);
+    if (response.text) lastText = response.text;
+    internal.push({ role: 'assistant', content: response.text || '', toolCalls: calls });
+
+    if (!calls.length) {
+      const plan = parsePlan(response.text);
+      if (plan.actions.length) {
+        notice = notice || '模型未使用工具调用，已执行其返回的 JSON 计划。';
+        for (const action of plan.actions.slice(0, 10)) {
+          const startedAction = Date.now();
+          let output;
+          try {
+            output = await executeAction(action, ctx);
+          } catch (err) {
+            output = { ok: false, type: action.type, error: err.message };
+          }
+          const ok = output.ok !== false;
+          step.calls.push({
+            name: action.type,
+            args: action,
+            ok,
+            result: output,
+            ms: Date.now() - startedAction,
+          });
+          persistLog({
+            kind: 'agent',
+            traceId,
+            sessionId: session.id,
+            skillName: session.skillName,
+            toolName: action.type,
+            status: ok ? 200 : 500,
+            duration: Date.now() - startedAction,
+            request: { arguments: action },
+            response: output,
+            note: 'JSON 计划回退',
+          });
+        }
+        finalText = plan.reply || '已完成。';
+        break;
+      }
+      finalText = response.text || '';
+      break;
+    }
+
+    const executed = calls.slice(0, 5);
+    const skipped = calls.slice(5);
+    if (skipped.length) notice = '单步工具调用超过 5 个，已跳过部分调用。';
+
+    for (const call of executed) {
+      const startedCall = Date.now();
+      let output;
+      try {
+        output = await executeAgentTool(call.name, call.args || {}, ctx);
+      } catch (err) {
+        output = { ok: false, type: 'error', error: err.message };
+      }
+      const ok = output.ok !== false;
+      const callRecord = {
+        name: call.name,
+        args: call.args || {},
+        ok,
+        result: output,
+        ms: Date.now() - startedCall,
+      };
+      step.calls.push(callRecord);
+      persistLog({
+        kind: 'agent',
+        traceId,
+        sessionId: session.id,
+        skillName: session.skillName,
+        toolName: call.name,
+        status: ok ? 200 : 500,
+        duration: callRecord.ms,
+        subject: session.skillName,
+        request: { arguments: callRecord.args },
+        response: output,
+        note: output?.summary || output?.error || null,
+      });
+      internal.push({
+        role: 'tool',
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify(output).slice(0, 12000),
+        isError: !ok,
+      });
+    }
+
+    for (const call of skipped) {
+      const output = { ok: false, error: '单步最多执行 5 个工具调用，已跳过' };
+      step.calls.push({ name: call.name, args: call.args || {}, ok: false, result: output, ms: 0 });
+      persistLog({
+        kind: 'agent',
+        traceId,
+        sessionId: session.id,
+        skillName: session.skillName,
+        toolName: call.name,
+        status: 500,
+        duration: 0,
+        request: { arguments: call.args || {} },
+        response: output,
+        note: output.error,
+      });
+      internal.push({
+        role: 'tool',
+        toolCallId: call.id,
+        name: call.name,
+        content: JSON.stringify(output),
+        isError: true,
+      });
+    }
+
+    if (stepIndex === maxSteps - 1) {
+      maxReached = true;
+      notice = notice || `已达到最大步骤（${maxSteps}），可继续发消息让它接着完成。`;
+    }
+  }
+
+  const results = [];
+  for (const step of steps) {
+    for (const call of step.calls || []) {
+      if (call.ok && typeof call.result?.type === 'string' && call.result.type.startsWith('create_')) {
+        results.push(call.result);
+      }
+    }
+  }
+
+  if (!finalText) {
+    if (interrupted || maxReached) {
+      finalText = results.length
+        ? `已完成 ${results.length} 个资源创建。${notice || ''}`
+        : notice || 'Agent 未能完成本次任务。';
+    } else {
+      finalText = results.length ? `已完成 ${results.length} 个资源创建。` : lastText || '已完成。';
+    }
+  }
+
+  const toolCallCount = steps.reduce((n, step) => n + (step.calls?.length || 0), 0);
+  return {
+    ctx,
+    steps,
+    results,
+    finalText,
+    notice,
+    interrupted,
+    maxReached,
+    meta: {
+      ...meta,
+      steps: steps.length,
+      toolCalls: toolCallCount,
+      ms: Date.now() - started,
+    },
+  };
 }
 
 function resourcesFrom(results) {
@@ -648,7 +998,7 @@ export function deleteSession(id) {
 /**
  * 发送一条消息：调用大模型（或内置技能），执行动作，持久化消息与资源。
  */
-export async function sendSessionMessage(id, content) {
+export async function sendSessionMessage(id, content, options = {}) {
   const session = find('sessions', id);
   if (!session) throw new Error('会话不存在');
   const text = String(content || '').trim();
@@ -662,33 +1012,56 @@ export async function sendSessionMessage(id, content) {
       role: 'user',
       content: text,
       at: new Date().toISOString(),
+      traceId: options.traceId || null,
     };
     const messages = [...session.messages, userMessage];
-
-    let plan;
-    let source = 'builtin';
-    let meta = {};
-    let notice = null;
+    const history = historyOf({ ...session, messages });
 
     const configured = normalizeLLM(getSettings().llm || {});
     const llmReady = Boolean(configured.baseUrl && configured.model);
 
+    let agent = null;
+    let plan = null;
+    let source = 'builtin';
+    let meta = {};
+    let notice = null;
+    let results = [];
+
     if (llmReady) {
       try {
-        const result = await chat(historyOf({ ...session, messages }), {
-          system: buildSystem(session),
-          temperature: 0.3,
-          maxTokens: 4096,
-          timeout: 90000,
+        agent = await runAgentLoop({
+          session,
+          messages: history,
+          config: getSettings().llm,
+          traceId: options.traceId || null,
         });
-        plan = parsePlan(result.text);
-        source = 'llm';
-        meta = { protocol: result.protocol, model: result.model, ms: result.ms };
+        source = agent.interrupted ? 'agent-partial' : 'agent';
+        notice = agent.notice || null;
+        meta = agent.meta || {};
+        results = agent.results || [];
       } catch (err) {
-        plan = fallbackPlan(session, text);
-        source = 'builtin-fallback';
-        notice = '大模型调用失败：' + err.message + '，已改用内置技能生成。';
-        meta = { protocol: configured.protocol, model: configured.model, error: err.message };
+        // 首步就失败，退回到一次性 JSON 计划，再失败则用内置技能
+        try {
+          const legacy = await chat(history, {
+            system: buildSystem(session, false),
+            temperature: 0.3,
+            maxTokens: 4096,
+            timeout: 90000,
+            config: getSettings().llm,
+          });
+          plan = parsePlan(legacy.text);
+          source = 'llm';
+          meta = { protocol: legacy.protocol, model: legacy.model, ms: legacy.ms };
+        } catch (err2) {
+          plan = fallbackPlan(session, text);
+          source = 'builtin-fallback';
+          notice =
+            'Agent Loop 调用失败：' +
+            err.message +
+            (err2 && err2.message ? '；一次性规划也失败：' + err2.message : '') +
+            '，已使用内置技能生成。';
+          meta = { protocol: configured.protocol, model: configured.model, error: err.message };
+        }
       }
     } else {
       plan = fallbackPlan(session, text);
@@ -696,7 +1069,21 @@ export async function sendSessionMessage(id, content) {
       notice = '未配置大模型，本次使用内置技能生成。';
     }
 
-    const { results } = await executeActions(plan.actions || [], session);
+    if (plan) {
+      const executed = await executeActions(plan.actions || [], session, options.traceId || null);
+      results = executed.results;
+    }
+
+    const failedCalls = (agent?.steps || []).reduce(
+      (count, step) => count + (step.calls || []).filter((call) => !call.ok).length,
+      0
+    );
+    const toolCalls = agent?.meta?.toolCalls || 0;
+
+    const contentOut = agent
+      ? agent.finalText || (results.length ? `已创建 ${results.length} 个资源。` : 'Agent 已完成。')
+      : plan.reply || '';
+
     const resources = [...new Map(
       [...(session.resources || []), ...resourcesFrom(results)].map((r) => [`${r.type}:${r.id}`, r])
     ).values()];
@@ -704,12 +1091,14 @@ export async function sendSessionMessage(id, content) {
     const assistantMessage = {
       id: uid('msg'),
       role: 'assistant',
-      content: plan.reply || '',
-      actions: plan.actions || [],
+      content: contentOut,
+      actions: plan?.actions || [],
       results,
+      steps: agent?.steps || null,
       source,
       notice,
       meta,
+      traceId: options.traceId || null,
       at: new Date().toISOString(),
     };
 
@@ -730,10 +1119,12 @@ export async function sendSessionMessage(id, content) {
 
     addLog({
       kind: 'studio',
+      traceId: options.traceId || null,
       sessionId: id,
       skillName: session.skillName,
-      status: results.some((r) => r.ok === false) ? 500 : 200,
-      note: `${source} · ${results.length} 个动作`,
+      status: agent?.interrupted || failedCalls ? 500 : 200,
+      duration: meta?.ms,
+      note: `${source} · ${results.length} 个资源 · ${toolCalls} 次工具 · ${failedCalls} 次失败`,
     });
 
     return updated;

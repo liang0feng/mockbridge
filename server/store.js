@@ -6,7 +6,9 @@ import { seedData } from './seed.js';
 import { createDefaultSkills } from './skill-defaults.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const DATA_DIR = path.join(__dirname, 'data');
+export const DATA_DIR = process.env.MOCKBRIDGE_DATA_DIR
+  ? path.resolve(process.env.MOCKBRIDGE_DATA_DIR)
+  : path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
 const COLLECTIONS = ['apis', 'connectors', 'authPlugins', 'mcpServers', 'docs', 'skills', 'sessions', 'logs'];
@@ -122,7 +124,7 @@ export function setSettings(patch) {
 export function addLog(entry) {
   const logs = getDb().logs;
   logs.unshift({ id: uid('log'), at: new Date().toISOString(), ...entry });
-  if (logs.length > 300) logs.length = 300;
+  if (logs.length > 1000) logs.length = 1000;
   persist();
 }
 

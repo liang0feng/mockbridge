@@ -138,16 +138,16 @@ export const OBJECT_SPECS = {
     },
   },
   Session: {
-    description: '资源生成会话。绑定技能与版本快照，持久化用户消息、生成的 JSON 动作、执行结果与资源引用。',
+    description: '资源生成会话。绑定技能与版本快照，持久化用户消息、生成的 JSON 动作、Agent 步骤、执行结果与资源引用。',
     fields: {
       id: 'string',
       title: 'string',
       skillId: 'string',
       skillName: 'string',
       skillVersion: 'number · 创建会话时的版本快照',
-      messages: '[{ role, content, source, actions, results, at }]',
+      messages: '[{ role, content, source, actions, steps, results, at }]',
       resources: '[{ type, id, name, endpoint, publicUrl }]',
-      lastSource: 'llm | builtin | builtin-fallback',
+      lastSource: 'agent | llm | builtin | builtin-fallback',
       createdAt: 'ISO 时间',
       updatedAt: 'ISO 时间',
     },
@@ -155,8 +155,38 @@ export const OBJECT_SPECS = {
       title: '生成发票查询接口',
       skillName: 'Mock API 生成',
       skillVersion: 1,
-      lastSource: 'llm',
+      lastSource: 'agent',
       resources: [{ type: 'api', id: 'api_x', name: '发票列表', endpoint: '/gw/invoices' }],
+    },
+  },
+  Log: {
+    description: '统一调用日志。每次请求生成 traceId，记录时间、方法/路径、状态、耗时、入参、出参、认证主体、Agent 工具调用等，持久化保存在平台。',
+    fields: {
+      id: 'string',
+      traceId: 'string · 同一次请求链路共享',
+      at: 'ISO 时间',
+      kind: 'api | platform | mcp | agent | studio',
+      method: 'string',
+      path: 'string',
+      status: 'number',
+      duration: 'number · 毫秒',
+      subject: 'string | null · 认证主体',
+      request: '{ query, body, headers, pathParams } · 已脱敏/截断',
+      response: '{ status, body, upstreamStatus } · 已脱敏/截断',
+      note: 'string · 错误或说明',
+      apiId: 'string',
+      sessionId: 'string',
+      mcpServer: 'string',
+      toolName: 'string',
+    },
+    example: {
+      traceId: 'tr_ab12cd34ef56',
+      kind: 'agent',
+      toolName: 'platform_create_api',
+      status: 200,
+      duration: 86,
+      request: { arguments: { name: '发票列表', path: '/invoices' } },
+      response: { ok: true, id: 'api_x', endpoint: '/gw/invoices' },
     },
   },
 };
@@ -226,6 +256,12 @@ export const ENDPOINTS = [
 
   { group: '工具', method: 'GET', path: '/settings', summary: '读取站点与大模型设置' },
   { group: '工具', method: 'PUT', path: '/settings', summary: '更新设置' },
+
+  { group: '日志', method: 'GET', path: '/logs', summary: '查询调用日志（traceId / kind / status / path / since）' },
+  { group: '日志', method: 'GET', path: '/logs/stats', summary: '日志统计与最近错误' },
+  { group: '日志', method: 'GET', path: '/logs/{id}', summary: '读取单条调用日志详情（含出入参）' },
+  { group: '日志', method: 'GET', path: '/traces/{traceId}', summary: '按 traceId 读取完整调用链路' },
+  { group: '日志', method: 'DELETE', path: '/logs', summary: '清空调用日志' },
 ];
 
 const idSchema = { type: 'string', description: '资源 ID' };
@@ -435,6 +471,40 @@ export const PLATFORM_MCP_TOOLS = [
       },
       required: ['prompt'],
     },
+  },
+  {
+    name: 'platform_list_logs',
+    description: '查询平台统一调用日志，可按 traceId、kind、状态、路径、时间过滤，用于排错分析。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', description: '返回条数，默认 50，最大 300', minimum: 1, maximum: 300 },
+        traceId: { type: 'string', description: '按 traceId 精确过滤' },
+        kind: { type: 'string', description: 'api / platform / mcp / agent / studio' },
+        status: { type: 'string', description: 'error / ok 或具体状态码' },
+        path: { type: 'string', description: '路径包含匹配' },
+        since: { type: 'string', description: 'ISO 时间，只返回该时间之后的日志' },
+      },
+    },
+  },
+  {
+    name: 'platform_get_log',
+    description: '读取单条调用日志详情，包含脱敏后的请求参数与响应内容。',
+    inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
+  },
+  {
+    name: 'platform_get_trace',
+    description: '按 traceId 读取完整调用链路（按时间排序），用于定位一次请求经过的网关、平台 API、Agent 工具与 MCP 调用。',
+    inputSchema: {
+      type: 'object',
+      properties: { traceId: { type: 'string', description: '请求头 x-trace-id 或日志中的 traceId' } },
+      required: ['traceId'],
+    },
+  },
+  {
+    name: 'platform_log_stats',
+    description: '读取日志统计：总量、24 小时调用/错误、按 kind 分布、高频路径与最近错误。',
+    inputSchema: { type: 'object', properties: {} },
   },
 ];
 

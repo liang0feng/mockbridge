@@ -13,7 +13,11 @@
     "mcp:check": "node scripts/mcp-check.js",
     "mcp:platform": "node scripts/platform-check.js",
     "skill:check": "node scripts/skill-check.js",
-    "llm:check": "node scripts/llm-check.js"
+    "llm:check": "node scripts/llm-check.js",
+    "agent:e2e": "node scripts/e2e-agent-check.js",
+    "agent:check": "node scripts/agent-check.js",
+    "mock:llm": "node scripts/mock-llm.js",
+    "log:check": "node scripts/log-check.js"
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.1",

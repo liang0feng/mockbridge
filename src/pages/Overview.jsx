@@ -259,10 +259,18 @@ export default function Overview() {
             <a className="link-arrow" href="/studio">
               用技能生成一套资源
             </a>
+            <a className="link-arrow" href="/skills">
+              查看内置技能库
+            </a>
           </div>
         </Panel>
 
-        <Panel title="最近调用" sub="网关与 MCP" flush>
+        <Panel
+          title="最近调用"
+          sub="网关与 MCP"
+          extra={<a className="link-arrow" href="/logs">全部日志</a>}
+          flush
+        >
           {logs.length ? (
             <Table
               dataSource={logs}
