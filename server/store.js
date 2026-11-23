@@ -3,14 +3,40 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nanoid } from 'nanoid';
 import { seedData } from './seed.js';
+import { createDefaultSkills } from './skill-defaults.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
-const COLLECTIONS = ['apis', 'connectors', 'authPlugins', 'mcpServers', 'docs', 'logs'];
+const COLLECTIONS = ['apis', 'connectors', 'authPlugins', 'mcpServers', 'docs', 'skills', 'sessions', 'logs'];
 
 let db = null;
+
+function normalizeSettings(settings) {
+  const s = settings || {};
+  const llm = s.llm || {};
+  return {
+    ...s,
+    siteName: s.siteName || 'MockBridge',
+    llm: {
+      protocol:
+        llm.protocol === 'anthropic'
+          ? 'anthropic'
+          : llm.protocol === 'openai'
+            ? 'openai'
+            : /anthropic/i.test(llm.baseUrl || '')
+              ? 'anthropic'
+              : 'openai',
+      baseUrl: llm.baseUrl || '',
+      model: llm.model || '',
+      apiKey: llm.apiKey || '',
+      maxTokens: Number(llm.maxTokens) || 2048,
+      temperature: Number.isFinite(Number(llm.temperature)) ? Number(llm.temperature) : 0.4,
+      apiVersion: llm.apiVersion || '2023-06-01',
+    },
+  };
+}
 
 function load() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -18,13 +44,18 @@ function load() {
     try {
       db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
       for (const c of COLLECTIONS) if (!Array.isArray(db[c])) db[c] = [];
-      if (!db.settings) db.settings = { siteName: 'MockBridge', llm: { baseUrl: '', apiKey: '', model: '' } };
+      db.settings = normalizeSettings(db.settings);
+      if (!db.skills.length) {
+        db.skills = createDefaultSkills();
+        persist();
+      }
       return;
     } catch (err) {
       console.error('[store] db.json 解析失败，使用种子数据:', err.message);
     }
   }
   db = seedData();
+  db.settings = normalizeSettings(db.settings);
   persist();
 }
 
@@ -97,5 +128,6 @@ export function addLog(entry) {
 
 export function resetDb() {
   db = seedData();
+  db.settings = normalizeSettings(db.settings);
   persist();
 }

@@ -239,6 +239,40 @@ const handlers = {
     const published = await papi(`/docs/${encodeURIComponent(args.id)}/publish`, { method: 'POST' });
     return { ...published, publicUrl: `${PUBLIC_BASE}/p/${published.slug}` };
   },
+
+  async platform_list_skills() {
+    return papi('/skills');
+  },
+
+  async platform_run_skill(args) {
+    const skills = await papi('/skills');
+    const skill = args.skillId
+      ? skills.find((s) => s.id === args.skillId)
+      : args.skillKey
+        ? skills.find((s) => s.key === args.skillKey)
+        : skills[0];
+    if (!skill) throw new Error('技能不存在');
+    if (skill.enabled === false) throw new Error('技能已停用');
+    const session = await papi('/studio/sessions', {
+      method: 'POST',
+      body: { skillId: skill.id, title: args.title || String(args.prompt || '').slice(0, 30) },
+    });
+    const result = await papi(`/studio/sessions/${encodeURIComponent(session.id)}/messages`, {
+      method: 'POST',
+      body: { content: args.prompt },
+    });
+    const assistant = [...(result.messages || [])].reverse().find((m) => m.role === 'assistant');
+    return {
+      sessionId: result.id,
+      title: result.title,
+      skill: { id: skill.id, key: skill.key, name: skill.name, version: result.skillVersion },
+      source: assistant?.source || null,
+      reply: assistant?.content || '',
+      notice: assistant?.notice || null,
+      results: assistant?.results || [],
+      resources: result.resources || [],
+    };
+  },
 };
 
 function createPlatformServer(auth) {

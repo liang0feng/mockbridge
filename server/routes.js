@@ -19,6 +19,25 @@ import { executeApi, extractPathParams } from './executor.js';
 import { buildMcpTools, testMcpServer, inferInputSchema } from './mcp.js';
 import { generateMock } from './ai.js';
 import {
+  listSkills,
+  getSkillDetail,
+  createSkill,
+  updateSkill,
+  activateSkillVersion,
+  setVersionPreset,
+  duplicateSkill,
+  deleteSkill,
+} from './skills.js';
+import {
+  listSessions,
+  getSession,
+  createSession,
+  renameSession,
+  deleteSession,
+  sendSessionMessage,
+} from './studio.js';
+import { testLLM, normalizeLLM, endpointFor } from './llm.js';
+import {
   buildPlatformSpec,
   PLATFORM_API_VERSION,
   PLATFORM_API_BASE,
@@ -182,6 +201,8 @@ export function createAdminRouter() {
         authPlugins: all('authPlugins').length,
         mcpServers: all('mcpServers').length,
         docs: all('docs').length,
+        skills: all('skills').length,
+        sessions: all('sessions').length,
         platformTools: PLATFORM_MCP_TOOLS.length,
       },
     });
@@ -217,6 +238,8 @@ export function createAdminRouter() {
         mcpServers: all('mcpServers').length,
         docs: all('docs').length,
         publishedDocs: all('docs').filter((d) => d.status === 'published').length,
+        skills: all('skills').length,
+        sessions: all('sessions').length,
         tools: all('mcpServers').reduce((n, s) => n + buildMcpTools(s).length, 0),
       },
       calls24h: recent.filter((l) => l.kind === 'api' || l.kind === 'mcp').length,
@@ -749,32 +772,116 @@ async function authenticate(ctx) {
 
   r.get('/settings', wrap((req, res) => {
     const s = getSettings();
+    const llm = normalizeLLM(s.llm || {});
     res.json({
       siteName: s.siteName || 'MockBridge',
       llm: {
-        baseUrl: (s.llm && s.llm.baseUrl) || '',
-        model: (s.llm && s.llm.model) || '',
-        hasApiKey: Boolean(s.llm && s.llm.apiKey),
+        protocol: llm.protocol,
+        baseUrl: llm.baseUrl,
+        model: llm.model,
+        maxTokens: llm.maxTokens,
+        temperature: llm.temperature,
+        apiVersion: llm.apiVersion,
+        endpoint: llm.baseUrl ? endpointFor(llm) : '',
+        hasApiKey: Boolean(llm.apiKey),
       },
     });
   }));
 
   r.put('/settings', wrap((req, res) => {
-    const cur = getSettings();
-    const llm = req.body.llm || {};
-    const nextLlm = {
-      baseUrl: llm.baseUrl !== undefined ? String(llm.baseUrl).trim() : (cur.llm && cur.llm.baseUrl) || '',
-      model: llm.model !== undefined ? String(llm.model).trim() : (cur.llm && cur.llm.model) || '',
-      apiKey:
-        llm.apiKey === undefined
-          ? (cur.llm && cur.llm.apiKey) || ''
-          : String(llm.apiKey),
-    };
+    const current = getSettings();
+    const cur = normalizeLLM(current.llm || {});
+    const input = req.body.llm || {};
+    const nextLlm = normalizeLLM({
+      protocol: input.protocol !== undefined ? input.protocol : cur.protocol,
+      baseUrl: input.baseUrl !== undefined ? input.baseUrl : cur.baseUrl,
+      model: input.model !== undefined ? input.model : cur.model,
+      apiKey: input.apiKey !== undefined ? input.apiKey : cur.apiKey,
+      maxTokens: input.maxTokens !== undefined ? input.maxTokens : cur.maxTokens,
+      temperature: input.temperature !== undefined ? input.temperature : cur.temperature,
+      apiVersion: input.apiVersion !== undefined ? input.apiVersion : cur.apiVersion,
+    });
     setSettings({
-      siteName: req.body.siteName !== undefined ? String(req.body.siteName).trim() || 'MockBridge' : cur.siteName,
+      siteName:
+        req.body.siteName !== undefined
+          ? String(req.body.siteName).trim() || 'MockBridge'
+          : current.siteName,
       llm: nextLlm,
     });
     res.json({ ok: true });
+  }));
+
+  r.post('/ai/test', wrap(async (req, res) => {
+    const result = await testLLM(req.body?.llm || {});
+    res.json(result);
+  }));
+
+  /* ------------------------------- skills -------------------------------- */
+
+  r.get('/skills', wrap((req, res) => {
+    res.json(listSkills({ includeDisabled: true }));
+  }));
+
+  r.get('/skills/:id', wrap((req, res) => {
+    const skill = getSkillDetail(req.params.id);
+    if (!skill) throw bad('技能不存在', 404);
+    res.json(skill);
+  }));
+
+  r.post('/skills', wrap((req, res) => {
+    res.json(createSkill(req.body || {}));
+  }));
+
+  r.put('/skills/:id', wrap((req, res) => {
+    res.json(updateSkill(req.params.id, req.body || {}));
+  }));
+
+  r.post('/skills/:id/activate', wrap((req, res) => {
+    const version = Number(req.body?.version);
+    if (!version) throw bad('请指定版本号');
+    res.json(activateSkillVersion(req.params.id, version));
+  }));
+
+  r.post('/skills/:id/versions/:version/preset', wrap((req, res) => {
+    res.json(setVersionPreset(req.params.id, Number(req.params.version), req.body?.preset !== false));
+  }));
+
+  r.post('/skills/:id/duplicate', wrap((req, res) => {
+    res.json(duplicateSkill(req.params.id));
+  }));
+
+  r.delete('/skills/:id', wrap((req, res) => {
+    deleteSkill(req.params.id);
+    res.json({ ok: true });
+  }));
+
+  /* ------------------------------- studio -------------------------------- */
+
+  r.get('/studio/sessions', wrap((req, res) => {
+    res.json(listSessions());
+  }));
+
+  r.post('/studio/sessions', wrap((req, res) => {
+    res.json(createSession(req.body || {}));
+  }));
+
+  r.get('/studio/sessions/:id', wrap((req, res) => {
+    res.json(getSession(req.params.id));
+  }));
+
+  r.put('/studio/sessions/:id', wrap((req, res) => {
+    res.json(renameSession(req.params.id, req.body?.title));
+  }));
+
+  r.delete('/studio/sessions/:id', wrap((req, res) => {
+    deleteSession(req.params.id);
+    res.json({ ok: true });
+  }));
+
+  r.post('/studio/sessions/:id/messages', wrap(async (req, res) => {
+    const content = String(req.body?.content || '').trim();
+    if (!content) throw bad('消息不能为空');
+    res.json(await sendSessionMessage(req.params.id, content));
   }));
 
   r.post('/reset-demo', wrap((req, res) => {

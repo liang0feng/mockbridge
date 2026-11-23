@@ -1,4 +1,5 @@
 import { getSettings } from './store.js';
+import { chat } from './llm.js';
 
 const SURNAMES = ['陈', '林', '周', '苏', '许', '沈', '顾', '叶', '江', '温', '陆', '白', '王', '李', '张', '刘', '黄', '赵', '吴', '徐'];
 const GIVEN = ['思远', '知夏', '砚舟', '晚晴', '墨白', '清和', '昭', '清欢', '叙白', '以宁', '时衍', '露', '子墨', '安然', '亦辰', '可欣', '嘉树', '云舒', '星河', '若溪'];
@@ -12,9 +13,14 @@ const CHANNELS = ['直销', '渠道', '线上商城', '生态合作'];
 const CATEGORIES = ['办公用品', '电子设备', '软件服务', '云资源', '咨询服务'];
 const TITLES = ['季度经营分析', '产品发布说明', '客户成功案例', '接口联调须知', '数据治理白皮书', '团队协作规范'];
 const TAGS = ['重点', '内部', '对外', '试点', '待评审', '高频'];
+const DEVICE_NAMES = ['数控机床', '激光切割机', '注塑成型机', '六轴机器人', '视觉检测仪', '自动包装机', '空压机', '传送线'];
 
 const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
 const randInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+
+function genDeviceName() {
+  return pick(DEVICE_NAMES) + '-' + randInt(100, 999);
+}
 
 function pad(n, len = 2) {
   return String(n).padStart(len, '0');
@@ -97,6 +103,10 @@ const FIELD_GENERATORS = {
   order_no: (i) => genOrderNo(i),
   invoiceNo: (i) => genInvoiceNo(i),
   invoice_no: (i) => genInvoiceNo(i),
+  deviceNo: (i) => 'DEV' + String(1000 + i),
+  equipmentNo: (i) => 'EQ' + String(1000 + i),
+  workshop: () => pick(['一号车间', '二号车间', '总装车间', '注塑车间', '包装车间']),
+  onlineAt: () => recentDate(),
   issuedAt: () => recentDate(),
   paidAt: () => recentDate(),
   expiresAt: () => recentDate(90),
@@ -156,6 +166,7 @@ function generateByField(field, i) {
 }
 
 const ENTITY_PRESETS = [
+  { test: /(设备|机器|device|equipment)/i, fields: ['id', 'deviceNo', 'name', 'status', 'workshop', 'onlineAt'] },
   { test: /(用户|员工|成员|user|staff|employee)/i, fields: ['id', 'name', 'email', 'phone', 'department', 'role', 'status', 'createdAt'] },
   { test: /(订单|order|交易|trade)/i, fields: ['orderNo', 'customer', 'amount', 'channel', 'status', 'createdAt'] },
   { test: /(商品|产品|product|goods|sku)/i, fields: ['id', 'name', 'category', 'price', 'stock', 'status', 'createdAt'] },
@@ -189,10 +200,13 @@ function detectCount(prompt) {
 export function generateMockData(prompt = '', count) {
   const n = Math.min(Math.max(Number(count) || detectCount(prompt), 1), 100);
   const fields = detectFields(prompt);
+  const deviceContext = /(设备|机器|device|equipment)/i.test(prompt);
   const records = [];
   for (let i = 0; i < n; i++) {
     const row = {};
-    for (const f of fields) row[f] = generateByField(f, i);
+    for (const f of fields) {
+      row[f] = f === 'name' && deviceContext ? genDeviceName() : generateByField(f, i);
+    }
     records.push(row);
   }
   return { records, fields, source: 'builtin' };
@@ -209,12 +223,7 @@ function stripFence(text) {
   return t;
 }
 
-async function generateWithLLM(prompt, count, llm) {
-  const base = String(llm.baseUrl).replace(/\/+$/, '');
-  const url = base.endsWith('/chat/completions') ? base : base + '/chat/completions';
-  const headers = { 'content-type': 'application/json' };
-  if (llm.apiKey) headers.authorization = 'Bearer ' + llm.apiKey;
-
+async function generateWithLLM(prompt, count, llmConfig) {
   const instructions = [
     '你是 Mock 数据生成器。',
     `根据用户描述生成 ${count} 条 JSON 对象数组。`,
@@ -222,25 +231,17 @@ async function generateWithLLM(prompt, count, llm) {
     '只输出 JSON 数组本身，不要任何解释、不要 Markdown 代码块。',
   ].join('\n');
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      model: llm.model,
+  const result = await chat(
+    [{ role: 'user', content: prompt || '生成一批示例数据' }],
+    {
+      system: instructions,
       temperature: 0.8,
-      messages: [
-        { role: 'system', content: instructions },
-        { role: 'user', content: prompt || '生成一批示例数据' },
-      ],
-    }),
-    signal: AbortSignal.timeout(45000),
-  });
-
-  const text = await res.text();
-  if (!res.ok) throw new Error(`大模型返回 HTTP ${res.status}: ${text.slice(0, 200)}`);
-  const data = JSON.parse(text);
-  const content = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-  if (!content) throw new Error('大模型响应为空');
+      maxTokens: 4000,
+      config: llmConfig,
+      timeout: 60000,
+    }
+  );
+  const content = result.text;
 
   let parsed;
   try {

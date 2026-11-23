@@ -11,7 +11,9 @@
     "start": "cross-env NODE_ENV=production node server/index.js",
     "postinstall": "node scripts/copy-vditor.js",
     "mcp:check": "node scripts/mcp-check.js",
-    "mcp:platform": "node scripts/platform-check.js"
+    "mcp:platform": "node scripts/platform-check.js",
+    "skill:check": "node scripts/skill-check.js",
+    "llm:check": "node scripts/llm-check.js"
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.1",

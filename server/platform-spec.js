@@ -112,6 +112,53 @@ export const OBJECT_SPECS = {
       status: 'published',
     },
   },
+  Skill: {
+    description: '资源生成技能。内置技能可编辑，内容按版本保存；每个版本记录是否内置、是否预置，可重新启用历史版本。',
+    fields: {
+      id: 'string',
+      key: 'string · 稳定标识，例如 mock-api',
+      name: 'string',
+      description: 'string',
+      builtin: 'boolean · 是否平台内置',
+      enabled: 'boolean',
+      activeVersion: 'number · 当前启用版本',
+      latestVersion: 'number',
+      versions: '[{ version, content, note, builtin, preset, createdAt }]',
+      activeContent: 'string · 当前版本内容',
+    },
+    example: {
+      key: 'mock-api',
+      name: 'Mock API 生成',
+      builtin: true,
+      activeVersion: 2,
+      versions: [
+        { version: 1, builtin: true, preset: true, note: '内置初始版本' },
+        { version: 2, builtin: false, preset: false, note: '增加分页约定' },
+      ],
+    },
+  },
+  Session: {
+    description: '资源生成会话。绑定技能与版本快照，持久化用户消息、生成的 JSON 动作、执行结果与资源引用。',
+    fields: {
+      id: 'string',
+      title: 'string',
+      skillId: 'string',
+      skillName: 'string',
+      skillVersion: 'number · 创建会话时的版本快照',
+      messages: '[{ role, content, source, actions, results, at }]',
+      resources: '[{ type, id, name, endpoint, publicUrl }]',
+      lastSource: 'llm | builtin | builtin-fallback',
+      createdAt: 'ISO 时间',
+      updatedAt: 'ISO 时间',
+    },
+    example: {
+      title: '生成发票查询接口',
+      skillName: 'Mock API 生成',
+      skillVersion: 1,
+      lastSource: 'llm',
+      resources: [{ type: 'api', id: 'api_x', name: '发票列表', endpoint: '/gw/invoices' }],
+    },
+  },
 };
 
 export const ENDPOINTS = [
@@ -158,7 +205,25 @@ export const ENDPOINTS = [
   { group: '文档', method: 'POST', path: '/docs/{id}/unpublish', summary: '下线文档' },
 
   { group: '工具', method: 'POST', path: '/ai/mock', summary: 'AI / 内置生成器生成 Mock 数据' },
+  { group: '工具', method: 'POST', path: '/ai/test', summary: '测试 OpenAI / Anthropic 协议连通性' },
   { group: '工具', method: 'POST', path: '/utils/jwt', summary: '签发 HS256 测试 Token' },
+
+  { group: '技能', method: 'GET', path: '/skills', summary: '列出内置与自定义技能' },
+  { group: '技能', method: 'POST', path: '/skills', summary: '创建自定义技能（版本 1）' },
+  { group: '技能', method: 'GET', path: '/skills/{id}', summary: '读取技能与全部版本' },
+  { group: '技能', method: 'PUT', path: '/skills/{id}', summary: '保存技能；内容变化时生成新版本' },
+  { group: '技能', method: 'DELETE', path: '/skills/{id}', summary: '删除自定义技能' },
+  { group: '技能', method: 'POST', path: '/skills/{id}/activate', summary: '启用指定历史版本' },
+  { group: '技能', method: 'POST', path: '/skills/{id}/versions/{version}/preset', summary: '标记/取消预置版本' },
+  { group: '技能', method: 'POST', path: '/skills/{id}/duplicate', summary: '复制技能' },
+
+  { group: '会话', method: 'GET', path: '/studio/sessions', summary: '列出资源生成会话' },
+  { group: '会话', method: 'POST', path: '/studio/sessions', summary: '创建会话（快照技能版本）' },
+  { group: '会话', method: 'GET', path: '/studio/sessions/{id}', summary: '读取会话消息与资源' },
+  { group: '会话', method: 'PUT', path: '/studio/sessions/{id}', summary: '重命名会话' },
+  { group: '会话', method: 'DELETE', path: '/studio/sessions/{id}', summary: '删除会话' },
+  { group: '会话', method: 'POST', path: '/studio/sessions/{id}/messages', summary: '发送消息，生成并执行资源动作' },
+
   { group: '工具', method: 'GET', path: '/settings', summary: '读取站点与大模型设置' },
   { group: '工具', method: 'PUT', path: '/settings', summary: '更新设置' },
 ];
@@ -350,6 +415,26 @@ export const PLATFORM_MCP_TOOLS = [
     name: 'platform_publish_doc',
     description: '将文档上线，返回公开地址 /p/<slug>。',
     inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
+  },
+  {
+    name: 'platform_list_skills',
+    description: '列出资源生成技能（内置/自定义）、当前启用版本与版本数量。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'platform_run_skill',
+    description:
+      '用指定技能生成资源：自动创建会话、调用大模型（或内置技能）并执行 create_api / create_mcp_server / create_connector / create_auth_plugin / create_doc 等动作，返回生成结果。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        skillKey: { type: 'string', description: '技能标识，例如 mock-api、mcp-server、connector、auth-plugin、full-demo' },
+        skillId: { type: 'string', description: '技能 ID，与 skillKey 二选一' },
+        prompt: { type: 'string', description: '业务描述，例如：生成一个发票查询接口，包含 8 条数据' },
+        title: { type: 'string', description: '会话标题，可选' },
+      },
+      required: ['prompt'],
+    },
   },
 ];
 

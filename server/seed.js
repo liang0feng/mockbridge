@@ -1,3 +1,5 @@
+import { createDefaultSkills } from './skill-defaults.js';
+
 const now = new Date().toISOString();
 
 const users = [
@@ -381,8 +383,19 @@ const platformDoc = `# 平台 API 与 MCP 规范
 | AuthPlugin | id, name, type(api/mcp), code, defaultConfig | 认证 SPI |
 | McpServer | id, name, slug, apiIds, authPluginId | /mcp/&lt;slug&gt; |
 | Doc | id, title, slug, content, status | Markdown 文档 |
+| Skill | id, key, name, builtin, activeVersion, latestVersion, versions | 资源生成技能，版本带内置/预置标记 |
+| Session | id, title, skillId, skillVersion, messages, resources | 资源生成会话，持久化消息与动作结果 |
 
 完整字段由 \`GET /platform/v1/spec\` 返回（机器可读，包含全部端点与 MCP 工具）。
+
+## 技能与生成会话
+
+资源生成由技能驱动：5 个内置技能覆盖 Mock API、MCP Server、连接器、认证插件与一键 Demo。
+
+- 技能内容变化时生成新版本，历史版本保留；
+- 每个版本记录是否内置、是否预置，可随时启用任意历史版本；
+- 生成会话固定技能版本快照，消息、动作与创建的资源全部持久化；
+- 平台能力 MCP 提供 \`platform_list_skills\` 与 \`platform_run_skill\`，Agent 可直接运行技能生成资源。
 
 ## 用 MCP 生成 API 与 MCP
 
@@ -678,10 +691,20 @@ export function seedData() {
         updatedAt: now,
       },
     ],
+    skills: createDefaultSkills(),
+    sessions: [],
     logs: [],
     settings: {
       siteName: 'MockBridge',
-      llm: { baseUrl: '', apiKey: '', model: '' },
+      llm: {
+        protocol: 'openai',
+        baseUrl: '',
+        model: '',
+        apiKey: '',
+        maxTokens: 2048,
+        temperature: 0.4,
+        apiVersion: '2023-06-01',
+      },
     },
   };
 }

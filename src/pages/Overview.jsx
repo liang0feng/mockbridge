@@ -252,9 +252,12 @@ export default function Overview() {
                 : '连接器脚本负责取 token、构造请求与转换响应。'}
           </div>
           <CopyBlock code={snippets[tab].code} label={snippets[tab].label} />
-          <div style={{ marginTop: 14 }}>
+          <div style={{ marginTop: 14, display: 'flex', gap: 18, flexWrap: 'wrap' }}>
             <a className="link-arrow" href="/p/quick-start" target="_blank" rel="noreferrer">
               查看完整快速开始
+            </a>
+            <a className="link-arrow" href="/studio">
+              用技能生成一套资源
             </a>
           </div>
         </Panel>

@@ -17,7 +17,7 @@ function PlatformCard({ onClick }) {
         <span className="chip signal">内置</span>
       </div>
       <div className="row" style={{ marginTop: 12 }}>
-        <span className="chip">17 个工具</span>
+        <span className="chip">{meta.data?.counts?.platformTools || 19} 个工具</span>
         <span className="chip mono">/mcp/platform</span>
       </div>
       <div className="resource-foot">

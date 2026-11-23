@@ -1,0 +1,743 @@
+import { all, find, insert, update, remove, uid, addLog, getSettings } from './store.js';
+import { chat, extractJSON, normalizeLLM } from './llm.js';
+import { activeVersionOf, resolveSkill } from './skills.js';
+import { generateMockData } from './ai.js';
+
+const PORT = process.env.MOCKBRIDGE_PORT || 8790;
+const PUBLIC_BASE = `http://localhost:${PORT}`;
+const API_BASE = `${PUBLIC_BASE}/platform/v1`;
+const running = new Set();
+
+const ACTION_GUIDE = `你必须只输出一个 JSON 对象，结构如下：
+{
+  "reply": "给用户的中文说明，1-3 句",
+  "actions": [ 动作数组 ]
+}
+
+可用动作（字段尽量精简，不要编造平台不存在的字段）：
+1. create_api
+   { "type":"create_api", "name":"发票列表", "path":"/invoices", "method":"GET",
+     "description":"...", "mockData":[...], "wrapper":"standard",
+     "toolName":"list_invoices", "toolDescription":"...",
+     "authPluginName":"API Key", "connectorName":"上游连接器" }
+2. create_connector
+   { "type":"create_connector", "name":"...", "description":"...", "code":"JavaScript 源码", "config":{} }
+3. create_auth_plugin
+   { "type":"create_auth_plugin", "name":"...", "pluginType":"api|mcp", "code":"...", "defaultConfig":{} }
+4. create_mcp_server
+   { "type":"create_mcp_server", "name":"...", "slug":"...", "description":"...",
+     "apiIds":[], "apiNames":[], "includeCreatedApis":true,
+     "authPluginId":"auth_mcp_token", "authConfig":{"token":"mcp-demo-token"} }
+5. create_doc
+   { "type":"create_doc", "title":"...", "content":"Markdown", "summary":"...", "publish":true }
+6. update_api
+   { "type":"update_api", "id":"...", "mockData":[...], "description":"..." }
+
+规则：
+- 动作会按数组顺序执行，最多 10 个。
+- create_api 的 path 不要带 /gw 前缀；mockData 必须是完整 JSON 数组。
+- 本轮创建的 API 可以在 create_mcp_server 中用 includeCreatedApis:true 绑定。
+- 引用已有资源时使用 apiNames / authPluginName / connectorName，不要猜测不存在的 ID。
+- 不要在 JSON 之外输出任何内容，不要使用 Markdown 代码块。`;
+
+function papi(path, { method = 'GET', body } = {}) {
+  return fetch(API_BASE + path, {
+    method,
+    headers: { 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }).then(async (res) => {
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = text;
+    }
+    if (!res.ok) {
+      const msg = (data && typeof data === 'object' && (data.message || data.error)) || `HTTP ${res.status}`;
+      throw new Error(typeof msg === 'string' ? msg : JSON.stringify(msg));
+    }
+    return data;
+  });
+}
+
+function slugify(value, fallback = 'item') {
+  const s = String(value || '')
+    .toLowerCase()
+    .replace(/[\s./]+/g, '-')
+    .replace(/[^a-z0-9-_]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return s || fallback;
+}
+
+function shortSuffix() {
+  return Math.random().toString(36).slice(2, 6);
+}
+
+function uniqueApiPath(base) {
+  let path = '/' + slugify(base, 'demo-' + shortSuffix());
+  if (all('apis').some((a) => a.path === path && a.method === 'GET')) {
+    path = `${path}-${shortSuffix()}`;
+  }
+  return path;
+}
+
+function uniqueMcpSlug(base) {
+  let slug = slugify(base, 'ai-' + shortSuffix());
+  const reserved = new Set(['platform', 'admin', 'gw', 'upstream', 'public', 'health']);
+  if (reserved.has(slug) || all('mcpServers').some((s) => s.slug === slug)) {
+    slug = `${slug}-${shortSuffix()}`;
+  }
+  return slug.slice(0, 48);
+}
+
+function catalog(session) {
+  const apis = all('apis')
+    .slice(0, 25)
+    .map((a) => `${a.id} | ${a.name} | ${a.method} ${a.path} | ${a.type}`);
+  const connectors = all('connectors').slice(0, 15).map((c) => `${c.id} | ${c.name}`);
+  const auth = all('authPlugins').filter((p) => p.enabled !== false).map((p) => `${p.id} | ${p.name} | ${p.type}`);
+  const servers = all('mcpServers').slice(0, 15).map((s) => `${s.id} | ${s.name} | /mcp/${s.slug}`);
+  const created = (session.resources || []).map((r) => `${r.type}:${r.name}`);
+  return [
+    '已有 API：' + (apis.join('\n') || '（无）'),
+    '已有连接器：' + (connectors.join('\n') || '（无）'),
+    '已有认证插件：' + (auth.join('\n') || '（无）'),
+    '已有 MCP Server：' + (servers.join('\n') || '（无）'),
+    '本次会话已创建：' + (created.join('、') || '（无）'),
+  ].join('\n');
+}
+
+function buildSystem(session) {
+  return [
+    '你是 MockBridge 的资源生成助手。根据用户需求，通过动作在平台上创建/更新资源，并给出简短说明。',
+    ACTION_GUIDE,
+    `当前技能：${session.skillName}（v${session.skillVersion}）\n${session.skillContent}`,
+    '平台当前资源（供引用）：\n' + catalog(session),
+  ].join('\n\n');
+}
+
+function historyOf(session, limit = 12) {
+  return session.messages
+    .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content)
+    .slice(-limit)
+    .map((m) => ({ role: m.role, content: String(m.content).slice(0, 4000) }));
+}
+
+function ensureArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+function parsePlan(text) {
+  const parsed = extractJSON(text);
+  if (parsed && typeof parsed === 'object' && Array.isArray(parsed.actions)) {
+    return {
+      reply: String(parsed.reply || '').trim() || '已完成。',
+      actions: parsed.actions.filter((a) => a && typeof a === 'object' && a.type).slice(0, 10),
+    };
+  }
+  return { reply: String(text || '').trim() || '已完成。', actions: [] };
+}
+
+const WEATHER_CONNECTOR_CODE = `// 平台内置模拟上游连接器
+async function fetchToken(ctx) {
+  const res = await http.request({
+    url: '/upstream/oauth/token',
+    method: 'POST',
+    body: { appKey: 'demo-app', appSecret: 'demo-secret' },
+    timeout: 6000
+  });
+  if (res.status !== 200) throw new Error('获取 access_token 失败');
+  return { token: res.data.access_token, ttl: res.data.expires_in };
+}
+
+async function buildRequest(ctx) {
+  return {
+    url: '/upstream/weather',
+    method: 'GET',
+    headers: { Authorization: 'Bearer ' + ctx.token },
+    query: { city: ctx.request.query.city || '北京' },
+    timeout: 8000
+  };
+}
+
+async function parseResponse(ctx, res) {
+  if (res.status !== 200) return { error: '上游返回 ' + res.status, raw: res.text };
+  return {
+    city: res.data.city,
+    temperature: res.data.temperature + '°C',
+    weather: res.data.weather,
+    observedAt: res.data.observed_at
+  };
+}`;
+
+const API_KEY_AUTH_CODE = `async function authenticate(ctx) {
+  const key = ctx.headers['x-api-key'] || ctx.query.apiKey;
+  const expected = ctx.config.key || 'demo-key-123';
+  if (!key) return { ok: false, status: 401, message: '缺少 x-api-key' };
+  if (key !== expected) return { ok: false, status: 403, message: '密钥无效' };
+  return { ok: true, identity: { subject: 'demo-client', type: 'apiKey' } };
+}`;
+
+const RESOURCE_SLUGS = [
+  [/设备|机器|device|equipment/i, 'devices'],
+  [/用户|员工|成员|user|employee/i, 'users'],
+  [/订单|order|trade/i, 'orders'],
+  [/发票|invoice/i, 'invoices'],
+  [/工单|任务|ticket|task/i, 'tickets'],
+  [/商品|产品|product|goods/i, 'products'],
+  [/文章|帖子|article|post/i, 'posts'],
+  [/客户|customer|client/i, 'customers'],
+  [/库存|inventory|stock/i, 'inventory'],
+  [/部门|department/i, 'departments'],
+];
+
+function deriveApiName(content) {
+  const first = String(content || '').split(/[，,。.\n；;]/)[0] || '';
+  const cleaned = first
+    .replace(/^(帮我|麻烦|请|生成一个|创建一个|新建一个|设计一个|做一个|来一个|生成|创建|一个)+/g, '')
+    .replace(/(接口|列表|页面|数据|服务|的)+$/g, '')
+    .trim();
+  return (cleaned || 'AI 生成接口').slice(0, 24);
+}
+
+function derivePathBase(content) {
+  const hit = RESOURCE_SLUGS.find(([re]) => re.test(content || ''));
+  if (hit) return hit[1];
+  const words = String(content || '').match(/[A-Za-z][A-Za-z0-9_-]{2,}/g) || [];
+  const word = words.find((w) => !/^(api|mock|demo|mcp|json|http|https|the|and|for|with)$/i.test(w));
+  return word ? word.toLowerCase() : 'demo-' + shortSuffix();
+}
+
+function fallbackPlan(session, content) {
+  const suffix = shortSuffix();
+  const titleSource = String(content || '').replace(/\s+/g, ' ').trim();
+  const apiName = deriveApiName(content);
+  const path = uniqueApiPath(derivePathBase(content));
+  const dataset = generateMockData(content, 8).records;
+  const toolName = 'list_' + slugify(path.replace('/', '')).replace(/-/g, '_').slice(0, 40);
+  const mcpSlug = uniqueMcpSlug('ai-' + suffix);
+  const apiAction = {
+    type: 'create_api',
+    name: apiName,
+    path,
+    method: 'GET',
+    description: '由内置技能根据描述生成',
+    mockData: dataset,
+    wrapper: 'standard',
+    toolName,
+    toolDescription: `查询${apiName}`,
+  };
+
+  if (session.skillKey === 'mock-api') {
+    return {
+      reply: `已生成 Mock 接口 ${path}，共 ${dataset.length} 条示例数据，可直接通过 /gw${path} 调用。`,
+      actions: [apiAction],
+    };
+  }
+
+  if (session.skillKey === 'mcp-server') {
+    const apis = all('apis').filter((a) => a.enabled !== false).slice(0, 3);
+    return {
+      reply: `已创建 MCP Server，绑定 ${apis.length} 个已有 API。`,
+      actions: [
+        {
+          type: 'create_mcp_server',
+          name: `AI MCP ${suffix}`,
+          slug: mcpSlug,
+          description: '由内置技能生成',
+          apiIds: apis.map((a) => a.id),
+          authPluginId: 'auth_mcp_token',
+          authConfig: { token: 'mcp-demo-token' },
+        },
+      ],
+    };
+  }
+
+  if (session.skillKey === 'connector') {
+    return {
+      reply: '已生成连接器脚本（内置模拟上游：OAuth token + Bearer 调用 + 响应转换）。',
+      actions: [
+        {
+          type: 'create_connector',
+          name: `AI 连接器 ${suffix}`,
+          description: titleSource.slice(0, 80),
+          code: WEATHER_CONNECTOR_CODE,
+          config: {},
+        },
+      ],
+    };
+  }
+
+  if (session.skillKey === 'auth-plugin') {
+    return {
+      reply: '已生成 API Key 认证插件（x-api-key，默认密钥 demo-key-123）。',
+      actions: [
+        {
+          type: 'create_auth_plugin',
+          name: `AI 认证 ${suffix}`,
+          pluginType: 'api',
+          description: titleSource.slice(0, 80),
+          code: API_KEY_AUTH_CODE,
+          defaultConfig: { key: 'demo-key-123' },
+        },
+      ],
+    };
+  }
+
+  if (session.skillKey === 'full-demo') {
+    const docContent = [
+      `# ${apiName}`,
+      '',
+      '由 MockBridge 内置技能生成的业务 Demo。',
+      '',
+      '## Mock API',
+      '',
+      `GET ${PUBLIC_BASE}/gw${path}`,
+      '',
+      '## MCP',
+      '',
+      `端点：/mcp/${mcpSlug}`,
+      '',
+      '```mermaid',
+      'flowchart LR',
+      '  A[调用方] --> B(Mock API)',
+      '  C[AI Agent] --> D(MCP Server)',
+      '  D --> B',
+      '```',
+    ].join('\n');
+    return {
+      reply: `已生成完整 Demo：Mock 接口 ${path}、MCP Server /mcp/${mcpSlug} 与一篇接入文档。`,
+      actions: [
+        apiAction,
+        {
+          type: 'create_mcp_server',
+          name: `Demo MCP ${suffix}`,
+          slug: mcpSlug,
+          description: '由内置技能生成',
+          includeCreatedApis: true,
+          authPluginId: 'auth_mcp_token',
+          authConfig: { token: 'mcp-demo-token' },
+        },
+        {
+          type: 'create_doc',
+          title: `${apiName} 接入说明`,
+          content: docContent,
+          summary: '由 AI 资源生成会话创建',
+          publish: true,
+        },
+      ],
+    };
+  }
+
+  return {
+    reply: '当前技能需要配置大模型后才能生成复杂资源。请先在设置中配置 OpenAI 或 Anthropic 协议。',
+    actions: [],
+  };
+}
+
+function findByName(collection, name, created = []) {
+  if (!name) return null;
+  const key = String(name).trim();
+  return (
+    created.find((x) => x.name === key) ||
+    all(collection).find((x) => x.name === key || x.id === key) ||
+    null
+  );
+}
+
+async function executeAction(action, ctx) {
+  const type = String(action.type || '');
+
+  if (type === 'create_api') {
+    const connector = findByName('connectors', action.connectorName, ctx.connectors);
+    const authPlugin =
+      findByName('authPlugins', action.authPluginName, ctx.authPlugins) ||
+      (action.authPluginId ? find('authPlugins', action.authPluginId) : null);
+
+    let dataset = ensureArray(action.mockData);
+    let generated = 0;
+    if (!dataset.length) {
+      const prompt = action.prompt || action.description || action.name || '生成示例数据';
+      const result = generateMockData(prompt, Number(action.count) || 8);
+      dataset = result.records;
+      generated = dataset.length;
+    }
+
+    const isConnector = Boolean(action.connectorName);
+    if (isConnector && !connector) {
+      throw new Error(`连接器不存在: ${action.connectorName}`);
+    }
+
+    const payload = {
+      name: action.name || 'AI 生成接口',
+      description: action.description || '',
+      method: String(action.method || 'GET').toUpperCase(),
+      path: action.path,
+      type: isConnector ? 'connector' : 'mock',
+      tags: ensureArray(action.tags),
+      enabled: true,
+      authPluginId: authPlugin ? authPlugin.id : null,
+      authConfig: {},
+      connectorId: isConnector ? connector.id : null,
+      connectorConfig: action.connectorConfig || {},
+      toolName: action.toolName || '',
+      toolDescription: action.toolDescription || action.description || '',
+      mcpInputSchema: null,
+      mock: isConnector
+        ? null
+        : {
+            dataset,
+            wrapper: action.wrapper === 'raw' ? 'raw' : 'standard',
+            delay: 0,
+            pagination: true,
+            idField: 'id',
+          },
+    };
+    const created = await papi('/apis', { method: 'POST', body: payload });
+    ctx.apis.push(created);
+    return {
+      type,
+      ok: true,
+      id: created.id,
+      name: created.name,
+      path: created.path,
+      method: created.method,
+      endpoint: `/gw${created.path}`,
+      records: dataset.length,
+      generated,
+    };
+  }
+
+  if (type === 'create_connector') {
+    const created = await papi('/connectors', {
+      method: 'POST',
+      body: {
+        name: action.name || 'AI 连接器',
+        description: action.description || '',
+        code: action.code,
+        config: action.config || {},
+        enabled: true,
+      },
+    });
+    ctx.connectors.push(created);
+    return { type, ok: true, id: created.id, name: created.name, summary: '连接器已创建' };
+  }
+
+  if (type === 'create_auth_plugin') {
+    const created = await papi('/auth-plugins', {
+      method: 'POST',
+      body: {
+        name: action.name || 'AI 认证插件',
+        type: action.pluginType === 'mcp' ? 'mcp' : 'api',
+        description: action.description || '',
+        code: action.code,
+        defaultConfig: action.defaultConfig || {},
+        enabled: true,
+      },
+    });
+    ctx.authPlugins.push(created);
+    return { type, ok: true, id: created.id, name: created.name, summary: '认证插件已创建' };
+  }
+
+  if (type === 'create_mcp_server') {
+    const ids = new Set(ensureArray(action.apiIds));
+    const name = (n) => {
+      const found =
+        all('apis').find((a) => a.name === n || a.id === n) ||
+        ctx.apis.find((a) => a.name === n || a.id === n);
+      if (found) ids.add(found.id);
+    };
+    ensureArray(action.apiNames).forEach(name);
+    if (action.includeCreatedApis) ctx.apis.forEach((a) => ids.add(a.id));
+    if (!ids.size) {
+      all('apis')
+        .filter((a) => a.enabled !== false)
+        .slice(0, 3)
+        .forEach((a) => ids.add(a.id));
+    }
+
+    const authPlugin =
+      findByName('authPlugins', action.authPluginName, ctx.authPlugins) ||
+      (action.authPluginId ? find('authPlugins', action.authPluginId) : null);
+
+    const slug = action.slug ? uniqueMcpSlug(action.slug) : uniqueMcpSlug(action.name || 'mcp');
+    const created = await papi('/mcp-servers', {
+      method: 'POST',
+      body: {
+        name: action.name || 'AI MCP Server',
+        slug,
+        description: action.description || '',
+        apiIds: [...ids],
+        authPluginId: authPlugin ? authPlugin.id : null,
+        authConfig: action.authConfig || {},
+        enabled: true,
+      },
+    });
+    ctx.servers.push(created);
+    return {
+      type,
+      ok: true,
+      id: created.id,
+      name: created.name,
+      slug: created.slug,
+      endpoint: `/mcp/${created.slug}`,
+      tools: [...ids].length,
+    };
+  }
+
+  if (type === 'create_doc') {
+    const created = await papi('/docs', {
+      method: 'POST',
+      body: {
+        title: action.title || 'AI 生成文档',
+        content: action.content || '# 文档',
+        summary: action.summary || '',
+        slug: action.slug || '',
+      },
+    });
+    let doc = created;
+    if (action.publish) {
+      doc = await papi(`/docs/${encodeURIComponent(created.id)}/publish`, { method: 'POST' });
+    }
+    ctx.docs.push(doc);
+    return {
+      type,
+      ok: true,
+      id: doc.id,
+      name: doc.title,
+      slug: doc.slug,
+      published: doc.status === 'published',
+      publicUrl: doc.status === 'published' ? `/p/${doc.slug}` : null,
+    };
+  }
+
+  if (type === 'update_api') {
+    const existing = await papi(`/apis/${encodeURIComponent(action.id)}`);
+    const mock = existing.mock ? { ...existing.mock } : null;
+    if (mock && action.mockData !== undefined) mock.dataset = action.mockData;
+    const updated = await papi(`/apis/${encodeURIComponent(action.id)}`, {
+      method: 'PUT',
+      body: {
+        name: action.name !== undefined ? action.name : existing.name,
+        description: action.description !== undefined ? action.description : existing.description,
+        method: existing.method,
+        path: existing.path,
+        type: existing.type,
+        tags: existing.tags,
+        enabled: existing.enabled,
+        authPluginId: existing.authPluginId,
+        authConfig: existing.authConfig,
+        connectorId: existing.connectorId,
+        connectorConfig: existing.connectorConfig,
+        toolName: action.toolName !== undefined ? action.toolName : existing.toolName,
+        toolDescription: action.toolDescription !== undefined ? action.toolDescription : existing.toolDescription,
+        mcpInputSchema: existing.mcpInputSchema || null,
+        mock: existing.type === 'mock' ? mock : null,
+      },
+    });
+    return { type, ok: true, id: updated.id, name: updated.name, summary: '接口已更新' };
+  }
+
+  throw new Error(`不支持的动作类型: ${type}`);
+}
+
+async function executeActions(actions, session) {
+  const ctx = { apis: [], connectors: [], authPlugins: [], servers: [], docs: [] };
+  const results = [];
+  for (const action of actions.slice(0, 10)) {
+    try {
+      const result = await executeAction(action, ctx);
+      results.push(result);
+    } catch (err) {
+      results.push({ type: action.type, ok: false, name: action.name || action.title, error: err.message });
+    }
+  }
+  return { results, ctx };
+}
+
+function resourcesFrom(results) {
+  const map = new Map();
+  for (const r of results) {
+    if (!r.ok || !r.id) continue;
+    const type = r.type === 'create_api' ? 'api'
+      : r.type === 'create_connector' ? 'connector'
+      : r.type === 'create_auth_plugin' ? 'auth-plugin'
+      : r.type === 'create_mcp_server' ? 'mcp-server'
+      : r.type === 'create_doc' ? 'doc'
+      : null;
+    if (!type) continue;
+    map.set(`${type}:${r.id}`, {
+      type,
+      id: r.id,
+      name: r.name,
+      path: r.path,
+      endpoint: r.endpoint,
+      slug: r.slug,
+      publicUrl: r.publicUrl,
+      ok: true,
+    });
+  }
+  return [...map.values()];
+}
+
+/* ------------------------------- sessions ------------------------------- */
+
+export function listSessions() {
+  return all('sessions').map((s) => {
+    const last = [...(s.messages || [])].reverse().find((m) => m.content);
+    return {
+      id: s.id,
+      title: s.title,
+      skillId: s.skillId,
+      skillKey: s.skillKey,
+      skillName: s.skillName,
+      skillVersion: s.skillVersion,
+      messageCount: (s.messages || []).length,
+      resourceCount: (s.resources || []).length,
+      lastSource: s.lastSource || null,
+      preview: last ? String(last.content).slice(0, 80) : '',
+      updatedAt: s.updatedAt,
+      createdAt: s.createdAt,
+    };
+  });
+}
+
+export function getSession(id) {
+  const session = find('sessions', id);
+  if (!session) throw new Error('会话不存在');
+  return session;
+}
+
+export function createSession({ skillId, skillKey, title } = {}) {
+  const skill = resolveSkill({ skillId, skillKey });
+  if (!skill) throw new Error('技能不存在');
+  if (skill.enabled === false) throw new Error('技能已停用');
+  const active = activeVersionOf(skill);
+  if (!active) throw new Error('技能没有可用版本');
+  const trimmed = String(title || '').trim();
+  const session = {
+    id: uid('sess'),
+    title: trimmed || skill.name,
+    titleAuto: !trimmed,
+    skillId: skill.id,
+    skillKey: skill.key,
+    skillName: skill.name,
+    skillVersion: active.version,
+    skillContent: active.content,
+    messages: [],
+    resources: [],
+    lastSource: null,
+  };
+  return insert('sessions', session);
+}
+
+export function renameSession(id, title) {
+  const session = find('sessions', id);
+  if (!session) throw new Error('会话不存在');
+  const next = String(title || '').trim();
+  if (!next) throw new Error('标题不能为空');
+  return update('sessions', id, { title: next, titleAuto: false });
+}
+
+export function deleteSession(id) {
+  return remove('sessions', id);
+}
+
+/**
+ * 发送一条消息：调用大模型（或内置技能），执行动作，持久化消息与资源。
+ */
+export async function sendSessionMessage(id, content) {
+  const session = find('sessions', id);
+  if (!session) throw new Error('会话不存在');
+  const text = String(content || '').trim();
+  if (!text) throw new Error('消息不能为空');
+  if (running.has(id)) throw new Error('该会话正在生成中，请稍候');
+
+  running.add(id);
+  try {
+    const userMessage = {
+      id: uid('msg'),
+      role: 'user',
+      content: text,
+      at: new Date().toISOString(),
+    };
+    const messages = [...session.messages, userMessage];
+
+    let plan;
+    let source = 'builtin';
+    let meta = {};
+    let notice = null;
+
+    const configured = normalizeLLM(getSettings().llm || {});
+    const llmReady = Boolean(configured.baseUrl && configured.model);
+
+    if (llmReady) {
+      try {
+        const result = await chat(historyOf({ ...session, messages }), {
+          system: buildSystem(session),
+          temperature: 0.3,
+          maxTokens: 4096,
+          timeout: 90000,
+        });
+        plan = parsePlan(result.text);
+        source = 'llm';
+        meta = { protocol: result.protocol, model: result.model, ms: result.ms };
+      } catch (err) {
+        plan = fallbackPlan(session, text);
+        source = 'builtin-fallback';
+        notice = '大模型调用失败：' + err.message + '，已改用内置技能生成。';
+        meta = { protocol: configured.protocol, model: configured.model, error: err.message };
+      }
+    } else {
+      plan = fallbackPlan(session, text);
+      source = 'builtin';
+      notice = '未配置大模型，本次使用内置技能生成。';
+    }
+
+    const { results } = await executeActions(plan.actions || [], session);
+    const resources = [...new Map(
+      [...(session.resources || []), ...resourcesFrom(results)].map((r) => [`${r.type}:${r.id}`, r])
+    ).values()];
+
+    const assistantMessage = {
+      id: uid('msg'),
+      role: 'assistant',
+      content: plan.reply || '',
+      actions: plan.actions || [],
+      results,
+      source,
+      notice,
+      meta,
+      at: new Date().toISOString(),
+    };
+
+    let title = session.title;
+    let titleAuto = session.titleAuto;
+    if (titleAuto && messages.filter((m) => m.role === 'user').length === 1) {
+      title = text.replace(/\s+/g, ' ').slice(0, 30);
+      titleAuto = false;
+    }
+
+    const updated = update('sessions', id, {
+      messages: [...messages, assistantMessage],
+      resources,
+      lastSource: source,
+      title,
+      titleAuto,
+    });
+
+    addLog({
+      kind: 'studio',
+      sessionId: id,
+      skillName: session.skillName,
+      status: results.some((r) => r.ok === false) ? 500 : 200,
+      note: `${source} · ${results.length} 个动作`,
+    });
+
+    return updated;
+  } finally {
+    running.delete(id);
+  }
+}

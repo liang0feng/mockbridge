@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { App as AntApp, Button, Form, Input, Alert } from 'antd';
-import { ClearOutlined, SaveOutlined } from '@ant-design/icons';
+import { App as AntApp, Button, Form, Input, InputNumber, Alert, Select } from 'antd';
+import { ClearOutlined, SaveOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
 import { useApi } from '../hooks.js';
 import {
@@ -9,6 +9,11 @@ import {
   Panel,
 } from '../components/index.jsx';
 
+const PROTOCOL_DEFAULTS = {
+  openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', keyHint: 'sk-...' },
+  anthropic: { baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-5-5', keyHint: 'sk-ant-...' },
+};
+
 export default function Settings() {
   const { message, modal } = AntApp.useApp();
   const [form] = Form.useForm();
@@ -16,16 +21,24 @@ export default function Settings() {
   const meta = useApi(() => api.get('/platform/v1/meta'), []);
   const [saving, setSaving] = useState(false);
   const [clearKey, setClearKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState(null);
+  const protocol = Form.useWatch('protocol', form) || 'openai';
+  const baseUrlWatch = Form.useWatch('baseUrl', form) || '';
+  const protocolMismatch = protocol === 'openai' && /anthropic/i.test(baseUrlWatch);
 
   useEffect(() => {
     if (!settings.data) return;
     form.setFieldsValue({
       siteName: settings.data.siteName,
+      protocol: settings.data.llm?.protocol || 'openai',
       baseUrl: settings.data.llm?.baseUrl || '',
       model: settings.data.llm?.model || '',
+      maxTokens: settings.data.llm?.maxTokens || 2048,
       apiKey: '',
     });
     setClearKey(false);
+    setTestResult(null);
   }, [settings.data, form]);
 
   const save = async () => {
@@ -36,8 +49,10 @@ export default function Settings() {
       await api.put('/platform/v1/settings', {
         siteName: values.siteName,
         llm: {
+          protocol: values.protocol,
           baseUrl: values.baseUrl || '',
           model: values.model || '',
+          maxTokens: values.maxTokens || 2048,
           apiKey,
         },
       });
@@ -48,6 +63,31 @@ export default function Settings() {
       message.error(err.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const testConnection = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const values = form.getFieldsValue();
+      const res = await api.post('/platform/v1/ai/test', {
+        llm: {
+          protocol: values.protocol,
+          baseUrl: values.baseUrl,
+          model: values.model,
+          maxTokens: values.maxTokens,
+          apiKey: clearKey ? undefined : values.apiKey || undefined,
+        },
+      });
+      setTestResult(res);
+      if (res.ok) message.success('连接测试通过');
+      else message.error('连接测试失败');
+    } catch (err) {
+      setTestResult({ ok: false, error: err.message });
+      message.error(err.message);
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -148,46 +188,125 @@ export default function Settings() {
 
           <div className="stack">
             <Panel
-              title="AI 生成 Mock 数据"
-              sub="OpenAI 兼容接口"
+              title="AI 大模型"
+              sub="OpenAI 兼容 / Anthropic Messages"
               extra={
                 <span className={`chip ${llmReady ? 'ok' : ''}`}>
                   <span className={`status-dot ${llmReady ? 'ok' : 'warn'}`} />
-                  {llmReady ? '大模型优先' : '内置生成器'}
+                  {llmReady ? '已配置' : '内置生成器'}
                 </span>
               }
             >
               <Form.Item
-                name="baseUrl"
-                label="接口地址"
-                extra={<span className="hint">例如 https://api.openai.com/v1，会请求 /chat/completions。</span>}
-              >
-                <Input placeholder="https://api.openai.com/v1" className="mono" />
-              </Form.Item>
-              <Form.Item name="model" label="模型">
-                <Input placeholder="gpt-4o-mini / deepseek-chat / qwen-plus" className="mono" />
-              </Form.Item>
-              <Form.Item
-                name="apiKey"
-                label="API Key"
+                name="protocol"
+                label="接口协议"
                 extra={
                   <span className="hint">
-                    {settings.data?.llm?.hasApiKey
-                      ? '已保存密钥。留空表示保持不变。'
-                      : '未配置密钥时使用内置生成器，同样支持中文业务语境。'}
+                    {protocol === 'anthropic'
+                      ? '请求 /v1/messages，使用 x-api-key 与 anthropic-version。'
+                      : '请求 /chat/completions，使用 Bearer Token。'}
                   </span>
                 }
               >
-                <Input.Password placeholder={settings.data?.llm?.hasApiKey ? '••••••••（已设置）' : 'sk-...'} />
+                <Select
+                  options={[
+                    { value: 'openai', label: 'OpenAI 兼容（Chat Completions）' },
+                    { value: 'anthropic', label: 'Anthropic（Messages）' },
+                  ]}
+                  onChange={(value) => {
+                    const currentBase = form.getFieldValue('baseUrl');
+                    const allBases = Object.values(PROTOCOL_DEFAULTS).map((d) => d.baseUrl);
+                    if (!currentBase || allBases.includes(currentBase)) {
+                      form.setFieldValue('baseUrl', PROTOCOL_DEFAULTS[value].baseUrl);
+                    }
+                    const currentModel = form.getFieldValue('model');
+                    const allModels = Object.values(PROTOCOL_DEFAULTS).map((d) => d.model);
+                    if (!currentModel || allModels.includes(currentModel)) {
+                      form.setFieldValue('model', PROTOCOL_DEFAULTS[value].model);
+                    }
+                    setTestResult(null);
+                  }}
+                />
               </Form.Item>
+              <Form.Item
+                name="baseUrl"
+                label="接口地址"
+                extra={
+                  <span className="hint">
+                    {protocol === 'anthropic'
+                      ? '例如 https://api.anthropic.com/v1，会自动补 /messages。'
+                      : '例如 https://api.openai.com/v1，会自动补 /chat/completions。'}
+                  </span>
+                }
+              >
+                <Input placeholder={PROTOCOL_DEFAULTS[protocol].baseUrl} className="mono" />
+              </Form.Item>
+              {protocolMismatch && (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 14 }}
+                  message="地址包含 anthropic，建议切换到 Anthropic 协议"
+                  action={
+                    <Button size="small" onClick={() => form.setFieldValue('protocol', 'anthropic')}>
+                      切换
+                    </Button>
+                  }
+                />
+              )}
+              <Form.Item name="model" label="模型">
+                <Input placeholder={PROTOCOL_DEFAULTS[protocol].model} className="mono" />
+              </Form.Item>
+              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 150px', gap: 12 }}>
+                <Form.Item
+                  name="apiKey"
+                  label="API Key"
+                  extra={
+                    <span className="hint">
+                      {settings.data?.llm?.hasApiKey
+                        ? '已保存密钥。留空表示保持不变。'
+                        : '未配置时使用内置生成器。'}
+                    </span>
+                  }
+                >
+                  <Input.Password placeholder={settings.data?.llm?.hasApiKey ? '••••••••（已设置）' : PROTOCOL_DEFAULTS[protocol].keyHint} />
+                </Form.Item>
+                <Form.Item name="maxTokens" label="最大输出 Token">
+                  <InputNumber min={256} max={16384} step={256} style={{ width: '100%' }} />
+                </Form.Item>
+              </div>
               {settings.data?.llm?.hasApiKey && (
-                <Button size="small" danger icon={<ClearOutlined />} onClick={() => setClearKey(true)}>
+                <Button size="small" danger icon={<ClearOutlined />} onClick={() => setClearKey((v) => !v)}>
                   {clearKey ? '保存后将清除密钥（点击取消）' : '保存时清除已存密钥'}
                 </Button>
               )}
-              <div className="hint" style={{ marginTop: 12 }}>
-                生成时若大模型调用失败，会自动回退到内置生成器，并在生成结果中给出提示。
+              <div className="row-between" style={{ marginTop: 14 }}>
+                <div className="hint" style={{ maxWidth: 360 }}>
+                  生成失败会回退到内置生成器。资源生成会话同样适用，并在消息中标注来源。
+                </div>
+                <Button icon={<ThunderboltOutlined />} loading={testing} onClick={testConnection}>
+                  测试连接
+                </Button>
               </div>
+              {testResult && (
+                <Alert
+                  style={{ marginTop: 14 }}
+                  type={testResult.ok ? 'success' : 'error'}
+                  showIcon
+                  message={testResult.ok ? `连接正常 · ${testResult.ms}ms` : '连接失败'}
+                  description={
+                    <div className="small" style={{ wordBreak: 'break-all' }}>
+                      <div className="mono">
+                        {testResult.protocol} · {testResult.model || '(未设置模型)'}
+                      </div>
+                      <div className="mono faint">{testResult.endpoint}</div>
+                      <div style={{ marginTop: 6 }}>
+                        {testResult.ok ? `返回：${testResult.reply}` : testResult.error}
+                      </div>
+                    </div>
+                  }
+                />
+              )}
             </Panel>
 
             <Panel title="安全提示">
@@ -205,7 +324,7 @@ export default function Settings() {
       <Panel title="演示数据" sub="不可恢复" style={{ marginTop: 20 }}>
         <div className="row-between">
           <div className="hint">
-            重置会恢复内置示例接口、连接器、认证插件、MCP Server 与三篇文档，并清空调用日志与站点设置。
+            重置会恢复内置示例接口、连接器、认证插件、MCP Server、四篇文档与内置技能，并清空生成会话、调用日志与站点设置。
           </div>
           <Button danger icon={<ClearOutlined />} onClick={resetDemo}>
             重置为演示数据

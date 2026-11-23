@@ -9,8 +9,10 @@
 - **Mock API**：JSON 数据集、AI 生成、Excel / CSV 导入；分页、过滤、包裹、延迟与错误注入。
 - **连接器**：在线脚本实现 `buildRequest`，可选 `fetchToken`（带缓存）与 `parseResponse`；支持相对地址与平台注入的 HTTP / 加解密工具。
 - **统一认证 SPI**：认证写成 `authenticate(ctx)` 脚本，API 与 MCP 各自选择插件，互不影响；内置 API Key、JWT(HS256)、MCP Token 与平台 Token。
+- **双协议大模型**：同时支持 OpenAI Chat Completions 与 Anthropic Messages，可在线测试连通性；Mock 数据与资源生成共用同一配置。
+- **技能与生成会话**：5 个内置技能驱动资源生成，可编辑并保留版本（内置/预置标记、历史版本随时启用）；会话持久保存消息、动作与生成资源。
 - **MCP Server**：一组 API = 一个 `/mcp/<slug>` 端点；Streamable HTTP、无状态、认证可插拔；内置连通性检查走官方 MCP Client。
-- **平台能力 MCP**：`/mcp/platform` 暴露 17 个工具，AI 可直接创建 API、连接器、认证插件、MCP Server 与文档。
+- **平台能力 MCP**：`/mcp/platform` 暴露 19 个工具，AI 可直接创建 API、连接器、认证插件、MCP Server、文档，或运行资源生成技能。
 - **在线文档**：Markdown + Mermaid 流程图，草稿 / 上线；Vditor 编辑与预览，资源本地化，不依赖 CDN。
 - **版本兼容**：平台 API 固定 `/platform/v1`，v1 内只做兼容新增，破坏性变更进 v2；`/admin` 为兼容别名。
 
@@ -59,7 +61,7 @@ npm start
 
 ## 平台对象规范
 
-`GET /platform/v1/spec` 返回机器可读的规范（对象字段、40 个端点、17 个 MCP 工具、版本策略与示例）。核心对象：
+`GET /platform/v1/spec` 返回机器可读的规范（对象字段、55 个端点、19 个 MCP 工具、版本策略与示例）。核心对象：
 
 | 对象 | 关键字段 |
 | --- | --- |
@@ -68,6 +70,8 @@ npm start
 | `AuthPlugin` | id, name, type(api/mcp), code, defaultConfig |
 | `McpServer` | id, name, slug, apiIds, authPluginId, authConfig |
 | `Doc` | id, title, slug, content, status |
+| `Skill` | id, key, name, builtin, enabled, activeVersion, latestVersion, versions（含内置/预置标记） |
+| `Session` | id, title, skillId, skillVersion, messages, resources, lastSource |
 
 版本策略：
 
@@ -103,13 +107,41 @@ npm start
 5. platform_create_doc（publish=true）生成接入文档
 ```
 
+也可以直接运行技能：
+
+```text
+platform_run_skill({ "skillKey": "full-demo", "prompt": "生成一个设备巡检 Demo：设备列表、MCP Server 和接入文档" })
+```
+
 命令行验证：
 
 ```powershell
 node scripts/platform-check.js
 ```
 
-它会真实走 MCP 握手、创建 API、测试、创建 MCP Server 并读取规范。另有 `node scripts/mcp-check.js` 检查普通业务 MCP。
+它会真实走 MCP 握手、创建 API、测试、创建 MCP Server 并读取规范。另有三项检查：
+
+- `node scripts/mcp-check.js`：检查业务 MCP 的握手、工具列表与调用；
+- `node scripts/llm-check.js`：本地模拟服务，验证 OpenAI 与 Anthropic 两种协议的请求/响应格式；
+- `node scripts/skill-check.js`：通过平台 MCP 调用 `platform_run_skill`，生成资源后自动清理。
+
+## AI 配置与资源生成
+
+**设置 → AI 大模型** 支持两种协议，并可在保存前测试连接：
+
+| 协议 | 请求地址 | 认证头 |
+| --- | --- | --- |
+| OpenAI 兼容 | `{baseUrl}/chat/completions`（baseUrl 通常以 `/v1` 结尾） | `Authorization: Bearer <key>` |
+| Anthropic | `{baseUrl}/messages`（baseUrl 可写 `https://api.anthropic.com/v1`） | `x-api-key` + `anthropic-version` |
+
+- 测试接口：`POST /platform/v1/ai/test`，返回实际请求地址、耗时与模型回复（或错误）。
+- 未配置或调用失败时，Mock 生成与资源生成都会回退到内置生成器/技能，并在结果中标注。
+
+**资源生成** 页面（`/studio`）：
+
+- 生成会话：绑定技能与版本快照，消息、JSON 动作、执行结果与资源引用全部持久化；支持重命名、删除、恢复查看。
+- 技能库：5 个内置技能（Mock API / MCP Server / 连接器 / 认证插件 / 一键业务 Demo）；编辑内容时生成新版本，不覆盖历史；版本可标记“内置 / 预置”，并可随时启用任意历史版本。
+- 所有技能与已创建的会话都通过 `/platform/v1/skills`、`/platform/v1/studio/sessions` 暴露，平台能力 MCP 提供 `platform_list_skills`、`platform_run_skill`。
 
 ## 脚本契约
 
@@ -158,6 +190,10 @@ server/
   mcp.js            业务 MCP（/mcp/<slug>）
   platform-mcp.js   平台能力 MCP（/mcp/platform）
   platform-spec.js  对象规范 / 端点 / 工具 / 版本策略（单一事实来源）
+  llm.js            OpenAI / Anthropic 双协议适配与连通性测试
+  skills.js         技能与版本管理
+  skill-defaults.js 内置技能定义
+  studio.js         资源生成会话、动作执行与结果持久化
   ai.js             AI / 内置 Mock 数据生成
   upstream.js       内置模拟外部系统
   seed.js           演示数据
