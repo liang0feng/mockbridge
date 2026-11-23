@@ -1,0 +1,8 @@
+node_modules/
+web-dist/
+server/data/db.json
+public/vditor/
+.env
+.env.local
+*.log
+.DS_Store

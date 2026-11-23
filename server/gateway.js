@@ -1,0 +1,119 @@
+import express from 'express';
+import { all, find, addLog } from './store.js';
+import { runAuth } from './auth.js';
+import { executeApi, matchApi } from './executor.js';
+
+export const gatewayRouter = express.Router();
+
+async function handle(req, res) {
+  const started = Date.now();
+  const method = req.method;
+  const reqPath = req.path;
+
+  const matched = matchApi(all('apis'), method, reqPath);
+  if (!matched) {
+    const body = {
+      code: 404,
+      message: `接口不存在: ${method} /gw${reqPath}`,
+      hint: '请检查 API 路径与方法，或确认接口已启用。',
+    };
+    addLog({
+      kind: 'api',
+      status: 404,
+      method,
+      path: '/gw' + reqPath,
+      duration: Date.now() - started,
+      note: '未匹配到接口',
+    });
+    return res.status(404).json(body);
+  }
+
+  const { api, params } = matched;
+  const query = req.query || {};
+  const body = req.body;
+
+  let auth = { ok: true, identity: { subject: 'anonymous', type: 'none' } };
+  if (api.authPluginId) {
+    const plugin = find('authPlugins', api.authPluginId);
+    auth = await runAuth(plugin, {
+      headers: req.headers,
+      query,
+      body,
+      method,
+      path: api.path,
+      api,
+      config: api.authConfig || {},
+    });
+  }
+
+  if (!auth.ok) {
+    const status = auth.status || 401;
+    addLog({
+      kind: 'api',
+      apiId: api.id,
+      apiName: api.name,
+      method,
+      path: '/gw' + reqPath,
+      status,
+      duration: Date.now() - started,
+      authError: auth.message,
+      note: '认证未通过',
+    });
+    if (status === 401) res.setHeader('WWW-Authenticate', 'Bearer');
+    return res.status(status).json({
+      code: status,
+      message: auth.message || '认证失败',
+      error: 'unauthorized',
+    });
+  }
+
+  try {
+    const result = await executeApi(api, {
+      query,
+      params,
+      body,
+      headers: req.headers,
+      method,
+      path: api.path,
+      requestPath: reqPath,
+    });
+
+    res.setHeader('x-mockbridge-api', api.id);
+    res.setHeader('x-mockbridge-ms', String(result.ms ?? Date.now() - started));
+    if (auth.identity && auth.identity.subject) {
+      res.setHeader('x-auth-subject', String(auth.identity.subject));
+    }
+
+    addLog({
+      kind: 'api',
+      apiId: api.id,
+      apiName: api.name,
+      method,
+      path: '/gw' + reqPath,
+      status: result.status,
+      duration: result.ms ?? Date.now() - started,
+      subject: auth.identity && auth.identity.subject,
+      type: api.type,
+    });
+
+    res.status(result.status || 200).json(result.body);
+  } catch (err) {
+    addLog({
+      kind: 'api',
+      apiId: api.id,
+      apiName: api.name,
+      method,
+      path: '/gw' + reqPath,
+      status: 500,
+      duration: Date.now() - started,
+      note: err.message,
+    });
+    res.status(500).json({ code: 500, message: '执行异常: ' + err.message });
+  }
+}
+
+gatewayRouter.all('*', (req, res) => {
+  handle(req, res).catch((err) => {
+    if (!res.headersSent) res.status(500).json({ code: 500, message: err.message });
+  });
+});

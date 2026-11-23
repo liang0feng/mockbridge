@@ -1,0 +1,182 @@
+# MockBridge · 集成 Mock 工具平台
+
+为快速 Demo 与联调而生的工具台：**Mock API、外部接口连接器、MCP Server、统一认证 SPI、在线脚本、文档中心**，以及平台自身的 API 与 MCP。
+
+> 核心理念：对象先定规范，UI / HTTP API / MCP 工具共用一份定义。AI 可以直接通过平台 MCP 生成 API、再生成 MCP。
+
+## 能力
+
+- **Mock API**：JSON 数据集、AI 生成、Excel / CSV 导入；分页、过滤、包裹、延迟与错误注入。
+- **连接器**：在线脚本实现 `buildRequest`，可选 `fetchToken`（带缓存）与 `parseResponse`；支持相对地址与平台注入的 HTTP / 加解密工具。
+- **统一认证 SPI**：认证写成 `authenticate(ctx)` 脚本，API 与 MCP 各自选择插件，互不影响；内置 API Key、JWT(HS256)、MCP Token 与平台 Token。
+- **MCP Server**：一组 API = 一个 `/mcp/<slug>` 端点；Streamable HTTP、无状态、认证可插拔；内置连通性检查走官方 MCP Client。
+- **平台能力 MCP**：`/mcp/platform` 暴露 17 个工具，AI 可直接创建 API、连接器、认证插件、MCP Server 与文档。
+- **在线文档**：Markdown + Mermaid 流程图，草稿 / 上线；Vditor 编辑与预览，资源本地化，不依赖 CDN。
+- **版本兼容**：平台 API 固定 `/platform/v1`，v1 内只做兼容新增，破坏性变更进 v2；`/admin` 为兼容别名。
+
+## 快速开始
+
+```powershell
+npm install
+npm run dev
+```
+
+- 管理台：`http://localhost:5173`（开发）
+- API 网关：`http://localhost:8790/gw`
+- MCP 端点：`http://localhost:8790/mcp/<slug>`
+- 平台 API：`http://localhost:8790/platform/v1`
+- 平台能力 MCP：`http://localhost:8790/mcp/platform`（`Bearer platform-demo-token`）
+
+环境变量：
+
+| 变量 | 作用 | 默认 |
+| --- | --- | --- |
+| `MOCKBRIDGE_PORT` | 后端 / 网关 / MCP 端口 | `8790` |
+| `PORT` | 仅 Vite 开发服务器使用（预览环境会注入） | `5173` |
+
+生产预览：
+
+```powershell
+npm run build
+npm start
+```
+
+`npm start` 由 Express 直接托管 `web-dist` 与全部 API。
+
+## 内置示例
+
+| 地址 | 说明 |
+| --- | --- |
+| `GET /gw/users?__page=1&__size=3` + `x-api-key: demo-key-123` | Mock 用户列表，API Key 认证 |
+| `GET /gw/users/3` + `x-api-key` | 路径参数 + 详情 |
+| `GET /gw/orders` | 无认证 Mock 订单 |
+| `GET /gw/weather?city=杭州` | 连接器：取 OAuth token（缓存）→ 调用内置模拟上游 |
+| `GET /gw/posts?limit=2` | 连接器：调用外网 JSONPlaceholder |
+| MCP `user-center` | 3 个工具，Bearer `mcp-demo-token` |
+| MCP `platform` | 平台能力 MCP，Bearer `platform-demo-token` |
+
+内置模拟上游位于 `/upstream`，用于稳定演示连接器的 token / Bearer / 响应转换，不依赖外网。
+
+## 平台对象规范
+
+`GET /platform/v1/spec` 返回机器可读的规范（对象字段、40 个端点、17 个 MCP 工具、版本策略与示例）。核心对象：
+
+| 对象 | 关键字段 |
+| --- | --- |
+| `Api` | id, name, method, path, type(mock/connector), authPluginId, mock, connectorId, toolName |
+| `Connector` | id, name, code, config |
+| `AuthPlugin` | id, name, type(api/mcp), code, defaultConfig |
+| `McpServer` | id, name, slug, apiIds, authPluginId, authConfig |
+| `Doc` | id, title, slug, content, status |
+
+版本策略：
+
+- 路径主版本 `/platform/v1`；
+- 兼容新增不升版本；破坏性变更发布 `/platform/v2`，v1 保留一个版本周期；
+- 请求头 `X-Platform-Api-Version: v1` 可选，服务端会校验并回写同名字段；
+- 管理台 UI 已全部使用 `/platform/v1`，`/admin` 仅作兼容别名。
+
+## 用 AI 生成 API 与 MCP
+
+把平台能力 MCP 加进客户端：
+
+```json
+{
+  "mcpServers": {
+    "mockbridge-platform": {
+      "type": "http",
+      "url": "http://localhost:8790/mcp/platform",
+      "headers": { "Authorization": "Bearer platform-demo-token" }
+    }
+  }
+}
+```
+
+给 Agent 的提示词示例：
+
+```text
+连接 MockBridge 平台 MCP，依次调用：
+1. platform_get_spec 读取对象规范
+2. platform_create_api 创建 /invoices：生成 8 条发票数据
+3. platform_test_api 验证
+4. platform_create_mcp_server：name=财务 MCP，slug=finance，绑定刚创建的 API
+5. platform_create_doc（publish=true）生成接入文档
+```
+
+命令行验证：
+
+```powershell
+node scripts/platform-check.js
+```
+
+它会真实走 MCP 握手、创建 API、测试、创建 MCP Server 并读取规范。另有 `node scripts/mcp-check.js` 检查普通业务 MCP。
+
+## 脚本契约
+
+### 认证（API / MCP 共用）
+
+```js
+async function authenticate(ctx) {
+  // ctx: headers, query, body, method, path, config, api | server
+  const token = ctx.headers['x-api-key'];
+  if (token !== ctx.config.key) {
+    return { ok: false, status: 401, message: '凭据无效' };
+  }
+  return { ok: true, identity: { subject: 'demo' } };
+}
+```
+
+### 连接器
+
+| 函数 | 必需 | 说明 |
+| --- | --- | --- |
+| `buildRequest(ctx)` | 是 | 返回 `{ url, method, headers, query, body, timeout }` |
+| `fetchToken(ctx)` | 否 | 返回 `{ token, ttl }`，平台按 ttl 缓存并注入 `ctx.token` |
+| `parseResponse(ctx, res)` | 否 | `res = { status, headers, data, text }` |
+
+注入工具：`http.request`、`utils.sha256/hmacSha256/base64*/uuid/timestamp`、`crypto`、`log`。相对 URL 会以平台地址补全。
+
+### Mock 约定
+
+- 数据集：对象数组；`GET /path/:id` 按主键字段匹配；
+- 同名查询参数等值过滤，`keyword` 全字段模糊搜索；
+- `__page` / `__size` 分页，`__delay` 延迟，`__status` 注入状态码；
+- `wrapper`：`raw` 原样返回或 `standard` 返回 `{ code, message, data, pagination }`。
+
+## 目录
+
+```text
+server/
+  index.js          Express 入口、端口、版本中间件、静态托管
+  routes.js         平台 API（/platform/v1，兼容 /admin）
+  gateway.js        /gw 网关：匹配、认证、日志
+  executor.js       Mock / 连接器统一执行
+  auth.js           认证 SPI 运行器
+  sandbox.js        Node VM 沙箱与注入工具
+  mock.js           Mock 引擎
+  connector.js      连接器引擎与 token 缓存
+  mcp.js            业务 MCP（/mcp/<slug>）
+  platform-mcp.js   平台能力 MCP（/mcp/platform）
+  platform-spec.js  对象规范 / 端点 / 工具 / 版本策略（单一事实来源）
+  ai.js             AI / 内置 Mock 数据生成
+  upstream.js       内置模拟外部系统
+  seed.js           演示数据
+  data/db.json      运行时数据（首次启动生成）
+src/                 React + Ant Design 管理台（全部走 /platform/v1）
+scripts/             MCP 检查、Vditor 资源分发
+```
+
+## 数据与重置
+
+运行时数据保存在 `server/data/db.json`，无需数据库，首次启动自动写入演示数据。
+
+- UI：「设置 → 重置为演示数据」
+- HTTP：`POST /platform/v1/reset-demo`
+
+## 已知边界
+
+- 脚本沙箱基于 Node `vm`，**不是安全边界**，仅适合内部 Demo；不要将管理台或脚本编辑能力暴露到公网。
+- 单进程 + JSON 文件存储，适合演示，不适合并发生产写入。
+- MCP 为无状态模式；不支持需要会话恢复的长连接。
+- 平台 API 默认不做管理端鉴权；对外部署请加网关 / SSO，并修改 `auth_platform` 默认令牌。
+- 连接器外部请求受部署网络影响；演示用的天气连接器已改为内置模拟上游。
