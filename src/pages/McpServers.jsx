@@ -6,7 +6,7 @@ import { api } from '../api.js';
 import { useApi } from '../hooks.js';
 import { AddButton, CopyButton, EmptyState, LoadingBlock, PageHeader } from '../components/index.jsx';
 
-function PlatformCard({ onClick }) {
+function PlatformCard({ onClick, toolCount = 19 }) {
   return (
     <div className="resource-card" onClick={onClick} role="button" tabIndex={0} style={{ borderColor: '#EBD89A' }}>
       <div className="resource-card-head">
@@ -17,7 +17,7 @@ function PlatformCard({ onClick }) {
         <span className="chip signal">内置</span>
       </div>
       <div className="row" style={{ marginTop: 12 }}>
-        <span className="chip">{meta.data?.counts?.platformTools || 19} 个工具</span>
+        <span className="chip">{toolCount} 个工具</span>
         <span className="chip mono">/mcp/platform</span>
       </div>
       <div className="resource-foot">
@@ -63,7 +63,10 @@ export default function McpServers() {
         <EmptyState title="加载失败" desc={list.error} action={<Button onClick={() => list.reload()}>重试</Button>} />
       ) : (
         <div className="card-grid">
-          <PlatformCard onClick={() => navigate('/platform')} />
+          <PlatformCard
+            onClick={() => navigate('/platform')}
+            toolCount={meta.data?.counts?.platformTools || 19}
+          />
 
           {(list.data || []).map((server) => {
             const endpoint = `${baseUrl}/mcp/${server.slug}`;
