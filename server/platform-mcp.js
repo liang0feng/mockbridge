@@ -182,6 +182,10 @@ const handlers = {
     return papi(`/mcp-servers/${encodeURIComponent(args.id)}`, { method: 'PUT', body: payload });
   },
 
+  async platform_get_mcp_server(args) {
+    return papi(`/mcp-servers/${encodeURIComponent(args.id)}`);
+  },
+
   async platform_list_connectors() {
     return papi('/connectors');
   },
@@ -243,6 +247,39 @@ const handlers = {
 
   async platform_list_skills() {
     return papi('/skills');
+  },
+
+  async platform_get_skill(args) {
+    return papi(`/skills/${encodeURIComponent(args.id)}`);
+  },
+
+  async platform_create_skill(args) {
+    return papi('/skills', {
+      method: 'POST',
+      body: {
+        name: args.name,
+        key: args.key,
+        description: args.description || '',
+        content: args.content,
+        tags: args.tags || [],
+        preset: Boolean(args.preset),
+      },
+    });
+  },
+
+  async platform_update_skill(args) {
+    return papi(`/skills/${encodeURIComponent(args.id)}`, {
+      method: 'PUT',
+      body: {
+        name: args.name,
+        description: args.description,
+        content: args.content,
+        tags: args.tags,
+        enabled: args.enabled,
+        note: args.note,
+        preset: args.preset,
+      },
+    });
   },
 
   async platform_run_skill(args) {

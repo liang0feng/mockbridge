@@ -40,6 +40,50 @@ function normalizeSettings(settings) {
   };
 }
 
+function migrateBuiltinSkills(database) {
+  const defaults = createDefaultSkills();
+  const now = new Date().toISOString();
+  let changed = false;
+
+  for (const def of defaults) {
+    if (!database.skills.some((s) => s.key === def.key)) {
+      database.skills.push(JSON.parse(JSON.stringify(def)));
+      changed = true;
+    }
+  }
+
+  for (const def of defaults) {
+    const skill = database.skills.find((s) => s.key === def.key && s.builtin);
+    if (!skill || !Array.isArray(skill.versions) || !skill.versions.length) continue;
+    const active =
+      skill.versions.find((v) => v.version === skill.activeVersion) ||
+      skill.versions[skill.versions.length - 1];
+    if (!active || active.builtin !== true) continue;
+    const legacy = /输出动作规则|输出\s*create[_\s]|输出一个\s*create|动作顺序：/.test(active.content || '');
+    if (!legacy) continue;
+    const nextContent = def.versions[0].content;
+    if (active.content === nextContent) continue;
+
+    const latest =
+      Math.max(skill.latestVersion || 0, ...skill.versions.map((v) => Number(v.version) || 0)) + 1;
+    skill.versions.push({
+      version: latest,
+      content: nextContent,
+      note: '升级为 Agent Loop 工具调用格式',
+      builtin: true,
+      preset: true,
+      createdBy: 'MockBridge',
+      createdAt: now,
+    });
+    skill.latestVersion = latest;
+    skill.activeVersion = latest;
+    skill.updatedAt = now;
+    changed = true;
+  }
+
+  if (changed) persist();
+}
+
 function load() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
   if (fs.existsSync(DB_FILE)) {
@@ -51,6 +95,7 @@ function load() {
         db.skills = createDefaultSkills();
         persist();
       }
+      migrateBuiltinSkills(db);
       return;
     } catch (err) {
       console.error('[store] db.json 解析失败，使用种子数据:', err.message);
@@ -58,6 +103,7 @@ function load() {
   }
   db = seedData();
   db.settings = normalizeSettings(db.settings);
+  migrateBuiltinSkills(db);
   persist();
 }
 

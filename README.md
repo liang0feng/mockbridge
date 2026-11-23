@@ -10,10 +10,10 @@
 - **连接器**：在线脚本实现 `buildRequest`，可选 `fetchToken`（带缓存）与 `parseResponse`；支持相对地址与平台注入的 HTTP / 加解密工具。
 - **统一认证 SPI**：认证写成 `authenticate(ctx)` 脚本，API 与 MCP 各自选择插件，互不影响；内置 API Key、JWT(HS256)、MCP Token 与平台 Token。
 - **双协议大模型**：同时支持 OpenAI Chat Completions 与 Anthropic Messages，可在线测试连通性；Mock 数据与资源生成共用同一配置。
-- **技能与生成会话**：5 个内置技能驱动资源生成；Agent Loop 通过 OpenAI/Anthropic 原生工具调用多步执行平台工具（最多 6 步），每一步与工具结果持久化；技能可编辑并保留版本（内置/预置标记、历史版本随时启用）。
+- **技能与生成会话**：6 个内置技能驱动资源生成；Agent Loop 通过 OpenAI/Anthropic 原生工具调用多步执行平台工具（最多 6 步），每一步与工具结果持久化；技能可编辑并保留版本（内置/预置标记、历史版本随时启用）。
 - **统一调用日志**：每次请求生成 `traceId`，网关、平台 API、MCP、Agent 工具与会话执行统一落盘；记录时间、方法/路径、状态、耗时、脱敏后的出入参，并提供日志平台 API 与 MCP 排错工具。
 - **MCP Server**：一组 API = 一个 `/mcp/<slug>` 端点；Streamable HTTP、无状态、认证可插拔；内置连通性检查走官方 MCP Client。
-- **平台能力 MCP**：`/mcp/platform` 暴露 23 个工具，AI 可直接创建 API、连接器、认证插件、MCP Server、文档、运行技能，并查询调用日志与 trace 链路做排错。
+- **平台能力 MCP**：`/mcp/platform` 暴露 27 个工具，AI 可直接创建 API、连接器、认证插件、MCP Server、文档、技能，运行技能，并查询调用日志与 trace 链路做排错。
 - **在线文档**：Markdown + Mermaid 流程图，草稿 / 上线；Vditor 编辑与预览，资源本地化，不依赖 CDN。
 - **版本兼容**：平台 API 固定 `/platform/v1`，v1 内只做兼容新增，破坏性变更进 v2；`/admin` 为兼容别名。
 
@@ -63,7 +63,7 @@ npm start
 
 ## 平台对象规范
 
-`GET /platform/v1/spec` 返回机器可读的规范（对象字段、60 个端点、23 个 MCP 工具、版本策略与示例）。核心对象：
+`GET /platform/v1/spec` 返回机器可读的规范（对象字段、60 个端点、27 个 MCP 工具、版本策略与示例）。核心对象：
 
 | 对象 | 关键字段 |
 | --- | --- |
@@ -147,7 +147,8 @@ node scripts/platform-check.js
 **资源生成** 页面（`/studio`）：
 
 - 生成会话：绑定技能与版本快照，消息、JSON 动作、执行结果与资源引用全部持久化；支持重命名、删除、恢复查看。
-- 技能库：左侧一级菜单「技能库」（或「资源生成 → 技能库」）内置 5 个技能（Mock API / MCP Server / 连接器 / 认证插件 / 一键业务 Demo）；编辑内容时生成新版本，不覆盖历史；版本可标记“内置 / 预置”，并可随时启用任意历史版本。
+- 技能库：左侧一级菜单「技能库」（或「资源生成 → 技能库」）内置 6 个技能（Mock API / MCP Server / 连接器 / 认证插件 / 一键业务 Demo / 技能生成器）；编辑内容时生成新版本，不覆盖历史；版本可标记“内置 / 预置”，并可随时启用任意历史版本。内置技能自 v2 起按 Agent Loop 工具调用格式编写，旧版 v1 保留在版本历史中。
+- 技能生成器：通过 `platform_get_spec` 动态读取对象、端点与 MCP 工具，再按需读取现有 API / MCP Server / 技能详情，根据需求调用 `platform_create_skill` 创建技能，或 `platform_update_skill` 生成新版本。
 - Agent Loop：一次会话消息内，模型通过原生工具调用多次执行 `platform_create_api` / `platform_create_mcp_server` / `platform_create_connector` / `platform_create_auth_plugin` / `platform_create_doc` 等平台工具，读取工具结果后继续决策；默认最多 6 步、每步 5 个工具。首步失败会回退一次性规划，再回退内置技能。
 - 所有技能与已创建的会话都通过 `/platform/v1/skills`、`/platform/v1/studio/sessions` 暴露，平台能力 MCP 提供 `platform_list_skills`、`platform_run_skill`。
 

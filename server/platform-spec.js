@@ -386,6 +386,11 @@ export const PLATFORM_MCP_TOOLS = [
     },
   },
   {
+    name: 'platform_get_mcp_server',
+    description: '读取 MCP Server 详情：绑定的 API、认证配置与生成的工具。',
+    inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
+  },
+  {
     name: 'platform_list_connectors',
     description: '列出连接器脚本。',
     inputSchema: { type: 'object', properties: {} },
@@ -456,6 +461,47 @@ export const PLATFORM_MCP_TOOLS = [
     name: 'platform_list_skills',
     description: '列出资源生成技能（内置/自定义）、当前启用版本与版本数量。',
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'platform_get_skill',
+    description: '读取技能详情与全部版本，包括当前启用版本的完整内容。',
+    inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
+  },
+  {
+    name: 'platform_create_skill',
+    description:
+      '创建自定义技能。content 必须是 Agent Loop 工具调用格式的提示词，说明可用的平台工具、参数约束、步骤与成功标准。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: '技能名称' },
+        key: { type: 'string', description: '可选稳定标识，例如 openapi-mock' },
+        description: { type: 'string', description: '一句话说明适用场景' },
+        content: { type: 'string', description: '技能提示词（Agent Loop 工具调用格式）' },
+        tags: { type: 'array', items: { type: 'string' } },
+        preset: { type: 'boolean', description: '是否标记为预置版本' },
+      },
+      required: ['name', 'content'],
+    },
+  },
+  {
+    name: 'platform_update_skill',
+    description:
+      '更新技能；content 变化时自动生成新版本，历史版本保留。修改内置技能时建议在 note 中写明变更原因。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: idSchema,
+        name: { type: 'string' },
+        description: { type: 'string' },
+        content: { type: 'string' },
+        tags: { type: 'array', items: { type: 'string' } },
+        enabled: { type: 'boolean' },
+        note: { type: 'string', description: '新版本说明' },
+        preset: { type: 'boolean', description: '新版本是否标记为预置' },
+      },
+      required: ['id'],
+    },
   },
   {
     name: 'platform_run_skill',

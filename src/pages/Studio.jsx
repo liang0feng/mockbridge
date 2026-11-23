@@ -46,6 +46,7 @@ const SKILL_ICONS = {
   code: <CodeOutlined />,
   safety: <SafetyCertificateOutlined />,
   star: <StarFilled />,
+  skill: <ExperimentOutlined />,
 };
 
 const SOURCE_LABEL = {
@@ -88,6 +89,7 @@ function AgentSteps({ steps }) {
                     {call.result?.endpoint && <span className="mono">{call.result.endpoint}</span>}
                     {call.result?.summary && <span>{call.result.summary}</span>}
                     {call.result?.records !== undefined && <span>{call.result.records} 条数据</span>}
+                    {call.result?.activeVersion !== undefined && <span>v{call.result.activeVersion}</span>}
                     {call.result?.apis && <span>{call.result.apis.length} 个 API</span>}
                     {call.result?.connectors && <span>{call.result.connectors.length} 个连接器</span>}
                     {call.result?.authPlugins && <span>{call.result.authPlugins.length} 个认证插件</span>}
@@ -121,6 +123,9 @@ function resultLink(result) {
       return `/servers/${result.id}`;
     case 'create_doc':
       return `/docs/${result.id}`;
+    case 'create_skill':
+    case 'update_skill':
+      return '/skills';
     default:
       return null;
   }
@@ -133,6 +138,8 @@ const RESULT_LABEL = {
   create_auth_plugin: '认证',
   create_mcp_server: 'MCP',
   create_doc: '文档',
+  create_skill: '技能',
+  update_skill: '技能',
 };
 
 export default function Studio() {

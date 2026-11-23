@@ -17,7 +17,8 @@
     "agent:e2e": "node scripts/e2e-agent-check.js",
     "agent:check": "node scripts/agent-check.js",
     "mock:llm": "node scripts/mock-llm.js",
-    "log:check": "node scripts/log-check.js"
+    "log:check": "node scripts/log-check.js",
+    "skill:creator-check": "node scripts/skill-creator-check.js"
   },
   "dependencies": {
     "@ant-design/icons": "^5.5.1",

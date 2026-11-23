@@ -2,7 +2,7 @@ import { all, find, insert, update, remove, uid, addLog, getSettings } from './s
 import { chat, extractJSON, normalizeLLM } from './llm.js';
 import { activeVersionOf, resolveSkill } from './skills.js';
 import { generateMockData } from './ai.js';
-import { PLATFORM_MCP_TOOLS } from './platform-spec.js';
+import { PLATFORM_MCP_TOOLS, buildPlatformSpec } from './platform-spec.js';
 import { logCall } from './logging.js';
 
 const PORT = process.env.MOCKBRIDGE_PORT || 8790;
@@ -108,10 +108,13 @@ const AGENT_GUIDE = `你现在以 Agent Loop 模式工作：可以调用平台�
 - 任务完成后再用 1-3 句中文总结创建了什么、访问地址在哪里，然后停止调用工具。`;
 
 const AGENT_TOOL_NAMES = new Set([
+  'platform_get_spec',
   'platform_list_apis',
+  'platform_get_api',
   'platform_list_connectors',
   'platform_list_auth_plugins',
   'platform_list_mcp_servers',
+  'platform_get_mcp_server',
   'platform_create_api',
   'platform_update_api',
   'platform_create_connector',
@@ -119,6 +122,10 @@ const AGENT_TOOL_NAMES = new Set([
   'platform_create_mcp_server',
   'platform_create_doc',
   'platform_test_api',
+  'platform_list_skills',
+  'platform_get_skill',
+  'platform_create_skill',
+  'platform_update_skill',
 ]);
 
 const AGENT_TOOLS = PLATFORM_MCP_TOOLS.filter((tool) => AGENT_TOOL_NAMES.has(tool.name)).map((tool) => ({
@@ -145,9 +152,12 @@ function catalog(session) {
 }
 
 function buildSystem(session, agentMode = false) {
+  const guide = agentMode
+    ? AGENT_GUIDE
+    : `${ACTION_GUIDE}\n\n注意：本次为 JSON 计划回退模式。技能内容中关于调用工具的描述在此模式下不适用，请按上面的 JSON 动作格式输出。`;
   return [
     '你是 MockBridge 的资源生成助手。根据用户需求，在平台上创建/更新资源，并给出简短说明。',
-    agentMode ? AGENT_GUIDE : ACTION_GUIDE,
+    guide,
     `当前技能：${session.skillName}（v${session.skillVersion}）\n${session.skillContent}`,
     '平台当前资源（供引用）：\n' + catalog(session),
   ].join('\n\n');
@@ -651,6 +661,187 @@ async function executeAgentTool(name, args = {}, ctx = {}) {
     };
   }
 
+  if (name === 'platform_get_spec') {
+    const spec = buildPlatformSpec({ baseUrl: PUBLIC_BASE });
+    return {
+      ok: true,
+      platformApiVersion: spec.platformApiVersion,
+      basePath: spec.basePath,
+      gatewayBase: spec.gatewayBase,
+      objects: Object.fromEntries(
+        Object.entries(spec.objects).map(([key, value]) => [
+          key,
+          { description: value.description, fields: Object.keys(value.fields) },
+        ])
+      ),
+      endpoints: spec.endpoints.map((endpoint) => `${endpoint.method} ${endpoint.path} — ${endpoint.summary}`),
+      tools: spec.mcp.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        params: Object.keys(tool.inputSchema?.properties || {}),
+      })),
+      examples: spec.examples,
+    };
+  }
+
+  if (name === 'platform_get_api') {
+    const api = all('apis').find((item) => item.id === args.id);
+    if (!api) throw new Error('API 不存在');
+    const dataset = api.mock?.dataset || [];
+    return {
+      ok: true,
+      id: api.id,
+      name: api.name,
+      description: api.description,
+      method: api.method,
+      path: api.path,
+      type: api.type,
+      enabled: api.enabled,
+      authPluginId: api.authPluginId,
+      toolName: api.toolName,
+      toolDescription: api.toolDescription,
+      connectorId: api.connectorId,
+      mock: api.mock
+        ? {
+            wrapper: api.mock.wrapper,
+            pagination: api.mock.pagination,
+            records: dataset.length,
+            fields: Object.keys(dataset[0] || {}),
+            sample: dataset.slice(0, 2),
+          }
+        : null,
+      mcpInputSchema: api.mcpInputSchema || null,
+    };
+  }
+
+  if (name === 'platform_get_mcp_server') {
+    const server = all('mcpServers').find((item) => item.id === args.id);
+    if (!server) throw new Error('MCP Server 不存在');
+    const apis = (server.apiIds || [])
+      .map((id) => all('apis').find((api) => api.id === id))
+      .filter(Boolean)
+      .map((api) => ({
+        id: api.id,
+        name: api.name,
+        method: api.method,
+        path: api.path,
+        toolName: api.toolName,
+      }));
+    return {
+      ok: true,
+      id: server.id,
+      name: server.name,
+      slug: server.slug,
+      description: server.description,
+      endpoint: `/mcp/${server.slug}`,
+      authPluginId: server.authPluginId,
+      authConfig: server.authConfig,
+      enabled: server.enabled !== false,
+      apis,
+    };
+  }
+
+  if (name === 'platform_list_skills') {
+    return {
+      ok: true,
+      skills: all('skills').map((skill) => {
+        const active =
+          skill.versions.find((v) => v.version === skill.activeVersion) ||
+          skill.versions[skill.versions.length - 1];
+        return {
+          id: skill.id,
+          key: skill.key,
+          name: skill.name,
+          description: skill.description,
+          builtin: Boolean(skill.builtin),
+          enabled: skill.enabled !== false,
+          activeVersion: skill.activeVersion,
+          latestVersion: skill.latestVersion,
+          versionCount: skill.versions.length,
+          preset: Boolean(active && active.preset),
+        };
+      }),
+    };
+  }
+
+  if (name === 'platform_get_skill') {
+    const skill = find('skills', args.id);
+    if (!skill) throw new Error('技能不存在');
+    const active =
+      skill.versions.find((v) => v.version === skill.activeVersion) ||
+      skill.versions[skill.versions.length - 1];
+    return {
+      ok: true,
+      id: skill.id,
+      key: skill.key,
+      name: skill.name,
+      description: skill.description,
+      tags: skill.tags,
+      builtin: Boolean(skill.builtin),
+      enabled: skill.enabled !== false,
+      activeVersion: skill.activeVersion,
+      latestVersion: skill.latestVersion,
+      activeContent: active ? active.content : '',
+      versions: skill.versions.map((v) => ({
+        version: v.version,
+        note: v.note,
+        builtin: Boolean(v.builtin),
+        preset: Boolean(v.preset),
+        createdAt: v.createdAt,
+      })),
+    };
+  }
+
+  if (name === 'platform_create_skill') {
+    const created = await papi('/skills', {
+      method: 'POST',
+      body: {
+        name: args.name,
+        key: args.key,
+        description: args.description || '',
+        content: args.content,
+        tags: args.tags || [],
+        preset: Boolean(args.preset),
+      },
+      traceId: ctx.traceId,
+    });
+    return {
+      ok: true,
+      type: 'create_skill',
+      id: created.id,
+      name: created.name,
+      key: created.key,
+      activeVersion: created.activeVersion,
+      versionCount: created.versions?.length || 1,
+    };
+  }
+
+  if (name === 'platform_update_skill') {
+    const updated = await papi(`/skills/${encodeURIComponent(args.id)}`, {
+      method: 'PUT',
+      body: {
+        name: args.name,
+        description: args.description,
+        content: args.content,
+        tags: args.tags,
+        enabled: args.enabled,
+        note: args.note,
+        preset: args.preset,
+      },
+      traceId: ctx.traceId,
+    });
+    return {
+      ok: true,
+      type: 'update_skill',
+      id: updated.id,
+      name: updated.name,
+      key: updated.key,
+      activeVersion: updated.activeVersion,
+      latestVersion: updated.latestVersion,
+      versionCount: updated.versions?.length || 0,
+    };
+  }
+
   if (name === 'platform_create_api') {
     const rest = { ...args };
     const apiType = rest.type;
@@ -916,6 +1107,7 @@ function resourcesFrom(results) {
       : r.type === 'create_auth_plugin' ? 'auth-plugin'
       : r.type === 'create_mcp_server' ? 'mcp-server'
       : r.type === 'create_doc' ? 'doc'
+      : r.type === 'create_skill' || r.type === 'update_skill' ? 'skill'
       : null;
     if (!type) continue;
     map.set(`${type}:${r.id}`, {
