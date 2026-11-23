@@ -10,7 +10,8 @@
 - **连接器**：在线脚本实现 `buildRequest`，可选 `fetchToken`（带缓存）与 `parseResponse`；支持相对地址与平台注入的 HTTP / 加解密工具。
 - **统一认证 SPI**：认证写成 `authenticate(ctx)` 脚本，API 与 MCP 各自选择插件，互不影响；内置 API Key、JWT(HS256)、MCP Token 与平台 Token。
 - **双协议大模型**：同时支持 OpenAI Chat Completions 与 Anthropic Messages，可在线测试连通性；Mock 数据与资源生成共用同一配置。
-- **技能与生成会话**：6 个内置技能驱动资源生成；Agent Loop 通过 OpenAI/Anthropic 原生工具调用多步执行平台工具（最多 6 步），每一步与工具结果持久化；技能可编辑并保留版本（内置/预置标记、历史版本随时启用）。
+- **公共配置中心**：站点、AI 协议、Agent Loop 步数/工具上限/历史消息/超时、日志保留统一管理；侧边栏按能力域分组。
+- **技能与生成会话**：6 个内置技能驱动资源生成；Agent Loop 通过 OpenAI/Anthropic 原生工具调用多步执行平台工具（步数与工具上限可在公共配置中心调整，默认 10 步 / 5 个工具），每一步与工具结果持久化；技能可编辑并保留版本（内置/预置标记、历史版本随时启用）。
 - **统一调用日志**：每次请求生成 `traceId`，网关、平台 API、MCP、Agent 工具与会话执行统一落盘；记录时间、方法/路径、状态、耗时、脱敏后的出入参，并提供日志平台 API 与 MCP 排错工具。
 - **MCP Server**：一组 API = 一个 `/mcp/<slug>` 端点；Streamable HTTP、无状态、认证可插拔；内置连通性检查走官方 MCP Client。
 - **平台能力 MCP**：`/mcp/platform` 暴露 27 个工具，AI 可直接创建 API、连接器、认证插件、MCP Server、文档、技能，运行技能，并查询调用日志与 trace 链路做排错。
@@ -132,9 +133,24 @@ node scripts/platform-check.js
 - `node scripts/skill-check.js`：通过平台 MCP 调用 `platform_run_skill`，生成资源后自动清理；
 - `node scripts/mock-llm.js`：启动本地模拟大模型（8901），无 API Key 也能演示 Agent Loop。
 
+## 公共配置中心
+
+左侧一级菜单「配置中心」统一管理全局参数，保存后对新请求 / 新会话生效：
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| Agent Loop 最大步骤 | 10 | 达到上限会在消息中提示，可在配置中心调高后继续 |
+| 单步最多工具调用 | 5 | 超出部分跳过，并把错误回灌给模型 |
+| 携带历史消息数 | 12 | 每次 Agent Loop 携带的最近会话消息条数 |
+| 单次模型调用超时 | 120000 ms | 范围 30s - 300s |
+| 日志保留 | 1000 条 | 范围 100 - 5000，降低后立即裁剪 |
+| AI 协议 / 模型 / Key | — | OpenAI 兼容或 Anthropic，可测试连接 |
+
+侧边栏已整合为「概览 / 接口与集成 / AI 生成 / 平台运维 / 文档中心 / 配置中心」。
+
 ## AI 配置与资源生成
 
-**设置 → AI 大模型** 支持两种协议，并可在保存前测试连接：
+**公共配置中心 → AI 大模型** 支持两种协议，并可在保存前测试连接：
 
 | 协议 | 请求地址 | 认证头 |
 | --- | --- | --- |
@@ -149,7 +165,7 @@ node scripts/platform-check.js
 - 生成会话：绑定技能与版本快照，消息、JSON 动作、执行结果与资源引用全部持久化；支持重命名、删除、恢复查看。
 - 技能库：左侧一级菜单「技能库」（或「资源生成 → 技能库」）内置 6 个技能（Mock API / MCP Server / 连接器 / 认证插件 / 一键业务 Demo / 技能生成器）；编辑内容时生成新版本，不覆盖历史；版本可标记“内置 / 预置”，并可随时启用任意历史版本。内置技能自 v2 起按 Agent Loop 工具调用格式编写，旧版 v1 保留在版本历史中。
 - 技能生成器：通过 `platform_get_spec` 动态读取对象、端点与 MCP 工具，再按需读取现有 API / MCP Server / 技能详情，根据需求调用 `platform_create_skill` 创建技能，或 `platform_update_skill` 生成新版本。
-- Agent Loop：一次会话消息内，模型通过原生工具调用多次执行 `platform_create_api` / `platform_create_mcp_server` / `platform_create_connector` / `platform_create_auth_plugin` / `platform_create_doc` 等平台工具，读取工具结果后继续决策；默认最多 6 步、每步 5 个工具。首步失败会回退一次性规划，再回退内置技能。
+- Agent Loop：一次会话消息内，模型通过原生工具调用多次执行 `platform_create_api` / `platform_create_mcp_server` / `platform_create_connector` / `platform_create_auth_plugin` / `platform_create_doc` 等平台工具，读取工具结果后继续决策；默认最多 10 步、每步 5 个工具，可在「公共配置中心 → Agent Loop」调整。首步失败会回退一次性规划，再回退内置技能。
 - 所有技能与已创建的会话都通过 `/platform/v1/skills`、`/platform/v1/studio/sessions` 暴露，平台能力 MCP 提供 `platform_list_skills`、`platform_run_skill`。
 
 ### 统一调用日志与排错
@@ -225,7 +241,7 @@ scripts/             MCP 检查、Vditor 资源分发
 
 运行时数据保存在 `server/data/db.json`，无需数据库，首次启动自动写入演示数据。
 
-- UI：「设置 → 重置为演示数据」
+- UI：「配置中心 → 重置为演示数据」
 - HTTP：`POST /platform/v1/reset-demo`
 
 ## 已知边界

@@ -96,16 +96,33 @@ function uniqueMcpSlug(base) {
   return slug.slice(0, 48);
 }
 
-const AGENT_GUIDE = `你现在以 Agent Loop 模式工作：可以调用平台工具，真实创建或更新资源。
+function getAgentLimits() {
+  const agent = getSettings().agent || {};
+  const clamp = (value, min, max, fallback) => {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  return {
+    maxSteps: clamp(agent.maxSteps, 1, 20, 10),
+    maxToolCallsPerStep: clamp(agent.maxToolCallsPerStep, 1, 10, 5),
+    historyLimit: clamp(agent.historyLimit, 4, 30, 12),
+    timeoutMs: clamp(agent.timeoutMs, 30000, 300000, 120000),
+  };
+}
+
+function agentGuide({ maxSteps, maxToolCallsPerStep }) {
+  return `你现在以 Agent Loop 模式工作：可以调用平台工具，真实创建或更新资源。
 
 规则：
 - 工具调用会立即执行并返回 JSON 结果；根据结果决定下一步，不要编造资源 ID。
 - 先按需调用 platform_list_apis / platform_list_connectors / platform_list_auth_plugins / platform_list_mcp_servers 了解现状。
 - 创建 MCP Server 时，把 platform_create_api 返回的 API id 放进 apiIds；MCP 认证默认 authPluginId = "auth_mcp_token"，authConfig.token = "mcp-demo-token"。
 - 需要验证接口时调用 platform_test_api。
-- 每次最多调用 5 个工具，总步数最多 6 步；不要删除资源，不要修改与任务无关的资源。
+- 每次最多调用 ${maxToolCallsPerStep} 个工具，总步数最多 ${maxSteps} 步；不要删除资源，不要修改与任务无关的资源。
 - 技能内容里如果写了“输出 JSON 动作”，在 Agent Loop 模式下忽略该格式，改为调用对应工具。
 - 任务完成后再用 1-3 句中文总结创建了什么、访问地址在哪里，然后停止调用工具。`;
+}
 
 const AGENT_TOOL_NAMES = new Set([
   'platform_get_spec',
@@ -151,9 +168,9 @@ function catalog(session) {
   ].join('\n');
 }
 
-function buildSystem(session, agentMode = false) {
+function buildSystem(session, agentMode = false, limits = getAgentLimits()) {
   const guide = agentMode
-    ? AGENT_GUIDE
+    ? agentGuide(limits)
     : `${ACTION_GUIDE}\n\n注意：本次为 JSON 计划回退模式。技能内容中关于调用工具的描述在此模式下不适用，请按上面的 JSON 动作格式输出。`;
   return [
     '你是 MockBridge 的资源生成助手。根据用户需求，在平台上创建/更新资源，并给出简短说明。',
@@ -910,7 +927,20 @@ async function executeAgentTool(name, args = {}, ctx = {}) {
  * Agent Loop：模型原生工具调用 → 执行平台工具 → 结果回灌 → 继续，直到不再调用工具。
  * 每一步、每次工具调用都会写入会话，便于排查。
  */
-export async function runAgentLoop({ session, messages, config, maxSteps = 6, traceId = null, noPersistLogs = false }) {
+export async function runAgentLoop({
+  session,
+  messages,
+  config,
+  maxSteps,
+  maxToolCallsPerStep,
+  timeoutMs,
+  traceId = null,
+  noPersistLogs = false,
+}) {
+  const defaults = getAgentLimits();
+  const stepLimit = Math.min(20, Math.max(1, Number(maxSteps) || defaults.maxSteps));
+  const toolLimit = Math.min(10, Math.max(1, Number(maxToolCallsPerStep) || defaults.maxToolCallsPerStep));
+  const requestTimeout = Math.min(300000, Math.max(30000, Number(timeoutMs) || defaults.timeoutMs));
   const ctx = { apis: [], connectors: [], authPlugins: [], servers: [], docs: [], traceId };
   const persistLog = noPersistLogs ? () => {} : logCall;
   const steps = [];
@@ -923,15 +953,18 @@ export async function runAgentLoop({ session, messages, config, maxSteps = 6, tr
   let meta = {};
   const started = Date.now();
 
-  for (let stepIndex = 0; stepIndex < maxSteps; stepIndex += 1) {
+  for (let stepIndex = 0; stepIndex < stepLimit; stepIndex += 1) {
     let response;
     try {
       response = await chat(internal, {
-        system: buildSystem(session, true),
+        system: buildSystem(session, true, {
+          maxSteps: stepLimit,
+          maxToolCallsPerStep: toolLimit,
+        }),
         tools: AGENT_TOOLS,
         temperature: 0.2,
         maxTokens: 4096,
-        timeout: 90000,
+        timeout: requestTimeout,
         config,
       });
     } catch (err) {
@@ -988,9 +1021,9 @@ export async function runAgentLoop({ session, messages, config, maxSteps = 6, tr
       break;
     }
 
-    const executed = calls.slice(0, 5);
-    const skipped = calls.slice(5);
-    if (skipped.length) notice = '单步工具调用超过 5 个，已跳过部分调用。';
+    const executed = calls.slice(0, toolLimit);
+    const skipped = calls.slice(toolLimit);
+    if (skipped.length) notice = `单步工具调用超过 ${toolLimit} 个，已跳过部分调用。`;
 
     for (const call of executed) {
       const startedCall = Date.now();
@@ -1032,7 +1065,7 @@ export async function runAgentLoop({ session, messages, config, maxSteps = 6, tr
     }
 
     for (const call of skipped) {
-      const output = { ok: false, error: '单步最多执行 5 个工具调用，已跳过' };
+      const output = { ok: false, error: `单步最多执行 ${toolLimit} 个工具调用，已跳过` };
       step.calls.push({ name: call.name, args: call.args || {}, ok: false, result: output, ms: 0 });
       persistLog({
         kind: 'agent',
@@ -1055,9 +1088,11 @@ export async function runAgentLoop({ session, messages, config, maxSteps = 6, tr
       });
     }
 
-    if (stepIndex === maxSteps - 1) {
+    if (stepIndex === stepLimit - 1) {
       maxReached = true;
-      notice = notice || `已达到最大步骤（${maxSteps}），可继续发消息让它接着完成。`;
+      notice =
+        notice ||
+        `已达到最大步骤（${stepLimit}），可在「配置中心 → Agent Loop」调高上限后继续发消息。`;
     }
   }
 
@@ -1093,6 +1128,8 @@ export async function runAgentLoop({ session, messages, config, maxSteps = 6, tr
       ...meta,
       steps: steps.length,
       toolCalls: toolCallCount,
+      maxSteps: stepLimit,
+      maxToolCallsPerStep: toolLimit,
       ms: Date.now() - started,
     },
   };
@@ -1207,7 +1244,8 @@ export async function sendSessionMessage(id, content, options = {}) {
       traceId: options.traceId || null,
     };
     const messages = [...session.messages, userMessage];
-    const history = historyOf({ ...session, messages });
+    const limits = getAgentLimits();
+    const history = historyOf({ ...session, messages }, limits.historyLimit);
 
     const configured = normalizeLLM(getSettings().llm || {});
     const llmReady = Boolean(configured.baseUrl && configured.model);
@@ -1225,6 +1263,9 @@ export async function sendSessionMessage(id, content, options = {}) {
           session,
           messages: history,
           config: getSettings().llm,
+          maxSteps: limits.maxSteps,
+          maxToolCallsPerStep: limits.maxToolCallsPerStep,
+          timeoutMs: limits.timeoutMs,
           traceId: options.traceId || null,
         });
         source = agent.interrupted ? 'agent-partial' : 'agent';
@@ -1235,10 +1276,10 @@ export async function sendSessionMessage(id, content, options = {}) {
         // 首步就失败，退回到一次性 JSON 计划，再失败则用内置技能
         try {
           const legacy = await chat(history, {
-            system: buildSystem(session, false),
+            system: buildSystem(session, false, limits),
             temperature: 0.3,
             maxTokens: 4096,
-            timeout: 90000,
+            timeout: limits.timeoutMs,
             config: getSettings().llm,
           });
           plan = parsePlan(legacy.text);

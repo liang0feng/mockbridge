@@ -10,6 +10,7 @@ import {
   persist,
   getSettings,
   setSettings,
+  normalizeSettings,
   addLog,
   resetDb,
 } from './store.js';
@@ -864,6 +865,8 @@ async function authenticate(ctx) {
         endpoint: llm.baseUrl ? endpointFor(llm) : '',
         hasApiKey: Boolean(llm.apiKey),
       },
+      agent: s.agent,
+      logs: s.logs,
     });
   }));
 
@@ -880,14 +883,28 @@ async function authenticate(ctx) {
       temperature: input.temperature !== undefined ? input.temperature : cur.temperature,
       apiVersion: input.apiVersion !== undefined ? input.apiVersion : cur.apiVersion,
     });
-    setSettings({
+    const merged = normalizeSettings({
+      ...current,
       siteName:
         req.body.siteName !== undefined
           ? String(req.body.siteName).trim() || 'MockBridge'
           : current.siteName,
       llm: nextLlm,
+      agent: { ...(current.agent || {}), ...(req.body.agent || {}) },
+      logs: { ...(current.logs || {}), ...(req.body.logs || {}) },
     });
-    res.json({ ok: true });
+    setSettings({
+      siteName: merged.siteName,
+      llm: merged.llm,
+      agent: merged.agent,
+      logs: merged.logs,
+    });
+    const db = getDb();
+    if (db.logs.length > merged.logs.retention) {
+      db.logs.length = merged.logs.retention;
+      persist();
+    }
+    res.json({ ok: true, settings: { agent: merged.agent, logs: merged.logs } });
   }));
 
   r.post('/ai/test', wrap(async (req, res) => {

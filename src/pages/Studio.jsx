@@ -192,6 +192,7 @@ function SessionsTab() {
   const skills = useMemo(() => skillsState.data || [], [skillsState.data]);
   const sessions = sessionsState.data || [];
   const llmReady = Boolean(settingsState.data?.llm?.baseUrl && settingsState.data?.llm?.model);
+  const agentMaxSteps = settingsState.data?.agent?.maxSteps || 10;
   const activeSkill = skills.find((s) => s.id === newSkillId) || skills.find((s) => s.enabled);
 
   useEffect(() => {
@@ -394,6 +395,7 @@ function SessionsTab() {
                           {llmReady ? '大模型优先' : '内置技能'}
                         </span>
                         <span className="chip mono">v{current?.skillVersion}</span>
+                        <span className="chip mono">最多 {agentMaxSteps} 步</span>
                       </div>
                     </div>
                   )}
@@ -494,7 +496,7 @@ function SessionsTab() {
                   />
                   <div className="row-between" style={{ marginTop: 9 }}>
                     <span className="hint">
-                      Ctrl/⌘ + Enter 发送 · {llmReady ? '大模型优先，失败自动回退' : '未配置大模型，使用内置技能'}
+                      Ctrl/⌘ + Enter 发送 · {llmReady ? '大模型优先，失败自动回退' : '未配置大模型，使用内置技能'} · Agent 最多 {agentMaxSteps} 步
                     </span>
                     <Button type="primary" icon={<SendOutlined />} loading={sending} onClick={send} disabled={!input.trim()}>
                       发送并生成

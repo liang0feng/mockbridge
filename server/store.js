@@ -15,9 +15,17 @@ const COLLECTIONS = ['apis', 'connectors', 'authPlugins', 'mcpServers', 'docs', 
 
 let db = null;
 
-function normalizeSettings(settings) {
+function clampNumber(value, min, max, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function normalizeSettings(settings = {}) {
   const s = settings || {};
   const llm = s.llm || {};
+  const agent = s.agent || {};
+  const logs = s.logs || {};
   return {
     ...s,
     siteName: s.siteName || 'MockBridge',
@@ -37,6 +45,15 @@ function normalizeSettings(settings) {
       temperature: Number.isFinite(Number(llm.temperature)) ? Number(llm.temperature) : 0.4,
       apiVersion: llm.apiVersion || '2023-06-01',
     },
+    agent: {
+      maxSteps: clampNumber(agent.maxSteps, 1, 20, 10),
+      maxToolCallsPerStep: clampNumber(agent.maxToolCallsPerStep, 1, 10, 5),
+      historyLimit: clampNumber(agent.historyLimit, 4, 30, 12),
+      timeoutMs: clampNumber(agent.timeoutMs, 30000, 300000, 120000),
+    },
+    logs: {
+      retention: clampNumber(logs.retention, 100, 5000, 1000),
+    },
   };
 }
 
@@ -55,21 +72,20 @@ function migrateBuiltinSkills(database) {
   for (const def of defaults) {
     const skill = database.skills.find((s) => s.key === def.key && s.builtin);
     if (!skill || !Array.isArray(skill.versions) || !skill.versions.length) continue;
+    const nextContent = def.versions[0].content;
+    if (skill.versions.some((v) => v.content === nextContent)) continue;
+
     const active =
       skill.versions.find((v) => v.version === skill.activeVersion) ||
       skill.versions[skill.versions.length - 1];
     if (!active || active.builtin !== true) continue;
-    const legacy = /输出动作规则|输出\s*create[_\s]|输出一个\s*create|动作顺序：/.test(active.content || '');
-    if (!legacy) continue;
-    const nextContent = def.versions[0].content;
-    if (active.content === nextContent) continue;
 
     const latest =
       Math.max(skill.latestVersion || 0, ...skill.versions.map((v) => Number(v.version) || 0)) + 1;
     skill.versions.push({
       version: latest,
       content: nextContent,
-      note: '升级为 Agent Loop 工具调用格式',
+      note: '内置技能更新为最新版本',
       builtin: true,
       preset: true,
       createdBy: 'MockBridge',
@@ -168,9 +184,11 @@ export function setSettings(patch) {
 }
 
 export function addLog(entry) {
-  const logs = getDb().logs;
+  const database = getDb();
+  const logs = database.logs;
+  const retention = clampNumber(database.settings?.logs?.retention, 100, 5000, 1000);
   logs.unshift({ id: uid('log'), at: new Date().toISOString(), ...entry });
-  if (logs.length > 1000) logs.length = 1000;
+  if (logs.length > retention) logs.length = retention;
   persist();
 }
 

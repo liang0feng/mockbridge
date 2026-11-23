@@ -705,6 +705,15 @@ export function seedData() {
         temperature: 0.4,
         apiVersion: '2023-06-01',
       },
+      agent: {
+        maxSteps: 10,
+        maxToolCallsPerStep: 5,
+        historyLimit: 12,
+        timeoutMs: 120000,
+      },
+      logs: {
+        retention: 1000,
+      },
     },
   };
 }

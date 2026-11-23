@@ -6,15 +6,10 @@ import {
   BookOutlined,
   CodeOutlined,
   DashboardOutlined,
-  DeploymentUnitOutlined,
   ExperimentOutlined,
-  FileSearchOutlined,
   FileTextOutlined,
   MenuOutlined,
-  SafetyCertificateOutlined,
   SettingOutlined,
-  StarOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { api } from './api.js';
 import { useApi } from './hooks.js';
@@ -39,17 +34,49 @@ import Logs from './pages/Logs.jsx';
 
 const NAV = [
   { key: '/', icon: <DashboardOutlined />, label: '概览' },
-  { key: '/apis', icon: <ApiOutlined />, label: 'API 管理' },
-  { key: '/connectors', icon: <DeploymentUnitOutlined />, label: '连接器' },
-  { key: '/auth', icon: <SafetyCertificateOutlined />, label: '认证 SPI' },
-  { key: '/servers', icon: <ThunderboltOutlined />, label: 'MCP Server' },
-  { key: '/studio', icon: <ExperimentOutlined />, label: '资源生成' },
-  { key: '/skills', icon: <StarOutlined />, label: '技能库' },
-  { key: '/platform', icon: <CodeOutlined />, label: '开放能力' },
-  { key: '/logs', icon: <FileSearchOutlined />, label: '调用日志' },
+  {
+    key: 'group-build',
+    icon: <ApiOutlined />,
+    label: '接口与集成',
+    children: [
+      { key: '/apis', label: 'API 管理' },
+      { key: '/connectors', label: '连接器' },
+      { key: '/auth', label: '认证 SPI' },
+      { key: '/servers', label: 'MCP Server' },
+    ],
+  },
+  {
+    key: 'group-ai',
+    icon: <ExperimentOutlined />,
+    label: 'AI 生成',
+    children: [
+      { key: '/studio', label: '资源生成' },
+      { key: '/skills', label: '技能库' },
+    ],
+  },
+  {
+    key: 'group-platform',
+    icon: <CodeOutlined />,
+    label: '平台运维',
+    children: [
+      { key: '/platform', label: '开放能力' },
+      { key: '/logs', label: '调用日志' },
+    ],
+  },
   { key: '/docs', icon: <FileTextOutlined />, label: '文档中心' },
-  { key: '/settings', icon: <SettingOutlined />, label: '设置' },
+  { key: '/settings', icon: <SettingOutlined />, label: '配置中心' },
 ];
+
+const GROUP_OF = {
+  '/apis': 'group-build',
+  '/connectors': 'group-build',
+  '/auth': 'group-build',
+  '/servers': 'group-build',
+  '/studio': 'group-ai',
+  '/skills': 'group-ai',
+  '/platform': 'group-platform',
+  '/logs': 'group-platform',
+};
 
 function BrandMark() {
   return (
@@ -82,7 +109,7 @@ function currentPage(pathname) {
   if (pathname === '/docs/new') return { key: '/docs', title: '新建文档', crumb: '文档中心' };
   if (pathname.startsWith('/docs/')) return { key: '/docs', title: '文档编辑', crumb: '文档中心 / 在线编辑' };
   if (pathname === '/docs') return { key: '/docs', title: '文档中心', crumb: 'Markdown 预览、编辑与发布' };
-  if (pathname === '/settings') return { key: '/settings', title: '设置', crumb: '站点与 AI 生成' };
+  if (pathname === '/settings') return { key: '/settings', title: '配置中心', crumb: '全局配置与 Agent Loop 参数' };
   return { key: '', title: 'MockBridge', crumb: '' };
 }
 
@@ -90,6 +117,7 @@ function AdminLayout({ children }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [openKeys, setOpenKeys] = useState([]);
   const meta = useApi(() => api.get('/platform/v1/meta'), []);
   const publicMeta = useApi(() => api.get('/public/meta'), []);
 
@@ -97,19 +125,32 @@ function AdminLayout({ children }) {
   const skillCount = meta.data?.counts?.skills;
   const navItems = useMemo(
     () =>
-      NAV.map((item) =>
-        item.key === '/skills'
-          ? {
-              ...item,
-              label: (
-                <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                  <span>{item.label}</span>
-                  <span className="nav-count">{skillCount ?? 5}</span>
-                </span>
-              ),
-            }
-          : item
-      ),
+      NAV.map((item) => {
+        if (!item.children) return item;
+        return {
+          ...item,
+          children: item.children.map((child) =>
+            child.key === '/skills'
+              ? {
+                  ...child,
+                  label: (
+                    <span
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        width: '100%',
+                      }}
+                    >
+                      <span>{child.label}</span>
+                      <span className="nav-count">{skillCount ?? 6}</span>
+                    </span>
+                  ),
+                }
+              : child
+          ),
+        };
+      }),
     [skillCount]
   );
   const baseUrl = meta.data?.directBaseUrl || 'http://localhost:8790';
@@ -119,7 +160,9 @@ function AdminLayout({ children }) {
   useEffect(() => {
     setOpen(false);
     window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [location.pathname]);
+    const group = GROUP_OF[page.key];
+    setOpenKeys(group ? [group] : []);
+  }, [location.pathname, page.key]);
 
   useEffect(() => {
     document.title = `${page.title} · MockBridge`;
@@ -142,8 +185,12 @@ function AdminLayout({ children }) {
           theme="dark"
           mode="inline"
           selectedKeys={[page.key]}
+          openKeys={openKeys}
+          onOpenChange={setOpenKeys}
           items={navItems}
-          onClick={({ key }) => navigate(key)}
+          onClick={({ key }) => {
+            if (String(key).startsWith('/')) navigate(key);
+          }}
           style={{ flex: 1, overflowY: 'auto' }}
         />
         <div className="runtime-card">

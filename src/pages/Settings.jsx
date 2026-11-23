@@ -36,6 +36,11 @@ export default function Settings() {
       model: settings.data.llm?.model || '',
       maxTokens: settings.data.llm?.maxTokens || 2048,
       apiKey: '',
+      maxSteps: settings.data.agent?.maxSteps ?? 10,
+      maxToolCallsPerStep: settings.data.agent?.maxToolCallsPerStep ?? 5,
+      historyLimit: settings.data.agent?.historyLimit ?? 12,
+      timeoutMs: settings.data.agent?.timeoutMs ?? 120000,
+      logRetention: settings.data.logs?.retention ?? 1000,
     });
     setClearKey(false);
     setTestResult(null);
@@ -54,6 +59,15 @@ export default function Settings() {
           model: values.model || '',
           maxTokens: values.maxTokens || 2048,
           apiKey,
+        },
+        agent: {
+          maxSteps: values.maxSteps,
+          maxToolCallsPerStep: values.maxToolCallsPerStep,
+          historyLimit: values.historyLimit,
+          timeoutMs: values.timeoutMs,
+        },
+        logs: {
+          retention: values.logRetention,
         },
       });
       message.success('设置已保存');
@@ -111,8 +125,8 @@ export default function Settings() {
   return (
     <div className="page">
       <PageHeader
-        title="设置"
-        description="站点名称、AI 生成所用的大模型，以及演示数据管理。修改后立即生效。"
+        title="公共配置中心"
+        description="统一管理站点、AI 大模型、Agent Loop 策略与日志保留。修改后立即生效。"
         actions={
           <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={save}>
             保存设置
@@ -307,6 +321,45 @@ export default function Settings() {
                   }
                 />
               )}
+            </Panel>
+
+            <Panel title="Agent Loop" sub="全局生成策略">
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+                <Form.Item
+                  name="maxSteps"
+                  label="最大步骤"
+                  extra={<span className="hint">达到上限会提示继续或调整</span>}
+                >
+                  <InputNumber min={1} max={20} style={{ width: '100%' }} />
+                </Form.Item>
+                <Form.Item name="maxToolCallsPerStep" label="单步最多工具调用">
+                  <InputNumber min={1} max={10} style={{ width: '100%' }} />
+                </Form.Item>
+                <Form.Item
+                  name="historyLimit"
+                  label="携带历史消息数"
+                  extra={<span className="hint">最近 N 条会话消息</span>}
+                >
+                  <InputNumber min={4} max={30} style={{ width: '100%' }} />
+                </Form.Item>
+                <Form.Item name="timeoutMs" label="单次模型调用超时（毫秒）">
+                  <InputNumber min={30000} max={300000} step={10000} style={{ width: '100%' }} />
+                </Form.Item>
+              </div>
+              <div className="hint">
+                修改后对下一次会话消息生效；步数与单步工具上限会同时写入系统提示并用于执行循环。
+              </div>
+            </Panel>
+
+            <Panel title="日志保留" sub="统一调用日志">
+              <Form.Item
+                name="logRetention"
+                label="保留条数"
+                extra={<span className="hint">100-5000；降低后立即裁剪</span>}
+              >
+                <InputNumber min={100} max={5000} step={100} style={{ width: 180 }} />
+              </Form.Item>
+              <div className="hint">网关、平台 API、MCP、Agent 与会话日志共用此上限。</div>
             </Panel>
 
             <Panel title="安全提示">
