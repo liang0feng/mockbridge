@@ -6,13 +6,14 @@ import { resolvePlatformToken } from './resolve-token.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-const MCP_URL = process.argv[2] || 'http://127.0.0.1:8790/mcp/platform';
+const MCP_URL = process.argv[2] || 'http://127.0.0.1:28790/mcp/platform';
 const TOKEN = await resolvePlatformToken(process.argv[3]);
 const SKILL = process.argv[4] || 'mock-api';
-const API_BASE = 'http://127.0.0.1:8790/platform/v1';
+const API_BASE = 'http://127.0.0.1:28790/platform/v1';
 
 const PROMPTS = {
   'mock-api': '生成一个设备列表接口，包含设备编号、名称、状态、所属车间、上线时间，8 条数据',
+  'script-api': '生成一个设备健康检查脚本 API，接收设备编号，返回状态、检查时间和示例诊断信息',
   'full-demo': '生成一个设备巡检 Demo，包含设备列表接口、MCP Server 和接入文档',
   'mcp-server': '把最近的接口开放成一个 Agent 可以调用的 MCP Server',
   connector: '生成一个天气查询连接器，需要先取 token',

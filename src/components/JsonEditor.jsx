@@ -1,4 +1,5 @@
 import Editor from '@monaco-editor/react';
+import { useThemeMode } from '../theme-context.jsx';
 
 export default function JsonEditor({
   value,
@@ -9,6 +10,7 @@ export default function JsonEditor({
   options = {},
   filename,
 }) {
+  const { isDark } = useThemeMode();
   return (
     <div className="editor-frame">
       <div className="editor-bar">
@@ -18,18 +20,18 @@ export default function JsonEditor({
       <Editor
         height={height}
         language={language}
-        theme="bridge-dark"
+        theme={isDark ? 'bridge-dark' : 'bridge-paper'}
         value={value ?? ''}
         onChange={(v) => onChange?.(v ?? '')}
         loading={
-          <div style={{ padding: 18, color: '#8FA0B8', fontSize: 12, fontFamily: 'Consolas, monospace' }}>
+          <div style={{ padding: 16, color: 'var(--ink-400)', fontSize: 12, fontFamily: 'var(--mono)' }}>
             编辑器准备中…
           </div>
         }
         options={{
           readOnly,
           minimap: { enabled: false },
-          fontSize: 12.5,
+          fontSize: 12,
           fontFamily: 'Consolas, "Cascadia Code", "JetBrains Mono", monospace',
           lineHeight: 20,
           scrollBeyondLastLine: false,

@@ -7,7 +7,6 @@ import {
   Modal,
   Select,
   Switch,
-  Table,
   Tabs,
   Tooltip,
 } from 'antd';
@@ -18,6 +17,7 @@ import {
   DeleteOutlined,
   EditOutlined,
   ExperimentOutlined,
+  FileTextOutlined,
   HistoryOutlined,
   PlusOutlined,
   RobotOutlined,
@@ -32,6 +32,7 @@ import { api } from '../api.js';
 import { useApi } from '../hooks.js';
 import {
   AddButton,
+  DataTable,
   EmptyState,
   LoadingBlock,
   PageHeader,
@@ -96,7 +97,7 @@ function AgentSteps({ steps }) {
                     {call.result?.mcpServers && <span>{call.result.mcpServers.length} 个 MCP Server</span>}
                   </div>
                 ) : (
-                  <div className="hint" style={{ marginTop: 5, color: '#B92F2F' }}>
+                  <div className="hint" style={{ marginTop: 5, color: 'var(--err)' }}>
                     {call.result?.error || '执行失败'}
                   </div>
                 )}
@@ -174,8 +175,10 @@ function SessionsTab() {
   const skillsState = useApi(() => api.get('/platform/v1/skills'), []);
   const sessionsState = useApi(() => api.get('/platform/v1/studio/sessions'), []);
   const settingsState = useApi(() => api.get('/platform/v1/settings'), []);
+  const docsState = useApi(() => api.get('/platform/v1/docs'), []);
   const [selectedId, setSelectedId] = useState(null);
   const [input, setInput] = useState('');
+  const [contextDocIds, setContextDocIds] = useState([]);
   const [sending, setSending] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
@@ -234,7 +237,10 @@ function SessionsTab() {
     if (!content || !selectedId || sending) return;
     setSending(true);
     try {
-      const updated = await api.post(`/platform/v1/studio/sessions/${selectedId}/messages`, { content });
+      const updated = await api.post(`/platform/v1/studio/sessions/${selectedId}/messages`, {
+        content,
+        contextDocIds,
+      });
       session.setData(updated);
       setInput('');
       sessionsState.reload(true).catch(() => {});
@@ -427,6 +433,16 @@ function SessionsTab() {
                           />
                         )}
                         <div className="msg-content">{msg.content}</div>
+                        {msg.context?.docs?.length > 0 && (
+                          <div className="row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+                            <span className="faint small">参考文档</span>
+                            {msg.context.docs.map((doc) => (
+                              <span className="chip" key={doc.id}>
+                                <FileTextOutlined /> {doc.title}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                         <AgentSteps steps={msg.steps} />
                         {msg.results?.length > 0 && (
                           <div className="result-grid">
@@ -454,7 +470,7 @@ function SessionsTab() {
                                     <span className="faint small">失败</span>
                                   </div>
                                   <div className="result-name">{r.name || '动作未执行'}</div>
-                                  <div className="hint" style={{ marginTop: 5, color: '#B92F2F' }}>{r.error}</div>
+                                  <div className="hint" style={{ marginTop: 5, color: 'var(--err)' }}>{r.error}</div>
                                 </div>
                               )
                             )}
@@ -481,6 +497,18 @@ function SessionsTab() {
                 </div>
 
                 <div className="chat-input">
+                  <Select
+                    mode="multiple"
+                    allowClear
+                    value={contextDocIds}
+                    onChange={setContextDocIds}
+                    placeholder="选择要作为 AI 上下文的文档（可选）"
+                    style={{ width: '100%', marginBottom: 9 }}
+                    options={(docsState.data || []).map((doc) => ({
+                      value: doc.id,
+                      label: `${doc.title} · ${String(doc.format || 'md').toUpperCase()}`,
+                    }))}
+                  />
                   <Input.TextArea
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
@@ -934,11 +962,10 @@ export function SkillsTab() {
             </Panel>
 
             <Panel title="版本记录" sub="内置版本与修改版本都保留，可随时启用" flush>
-              <Table
+              <DataTable
                 dataSource={[...skill.versions].reverse()}
                 columns={versionColumns}
                 rowKey="version"
-                pagination={false}
                 size="middle"
               />
             </Panel>

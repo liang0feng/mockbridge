@@ -10,7 +10,11 @@ import { all, find, addLog } from './store.js';
 import { runAuth } from './auth.js';
 import { executeApi, extractPathParams } from './executor.js';
 import { handlePlatformMcp } from './platform-mcp.js';
-import { logCall } from './logging.js';
+import {
+  buildPlatformEndpointTools,
+  executePlatformEndpoint,
+} from './platform-endpoint-mcp.js';
+import { logCall } from './platform/logging/index.js';
 
 function typeOf(value) {
   if (value === null) return { type: 'string', nullable: true };
@@ -45,6 +49,10 @@ export function inferInputSchema(api) {
       properties[k] = { type: 'string', description: `路径参数 ${k}` };
     });
     return { type: 'object', properties, required: pathParams };
+  }
+
+  if (api.type === 'script') {
+    return { type: 'object', properties: {}, additionalProperties: true };
   }
 
   const dataset = (api.mock && Array.isArray(api.mock.dataset) && api.mock.dataset) || [];
@@ -91,6 +99,16 @@ export function buildMcpTools(serverRec) {
       path: api.path,
       type: api.type,
     });
+  }
+  for (const tool of buildPlatformEndpointTools(serverRec.platformEndpointIds)) {
+    let name = tool.name;
+    if (used.has(name)) {
+      let i = 2;
+      while (used.has(`${name}_${i}`)) i += 1;
+      name = `${name}_${i}`;
+    }
+    used.add(name);
+    tools.push({ ...tool, name });
   }
   return tools;
 }
@@ -161,34 +179,27 @@ function createMcpServer(serverRec, authInfo, traceId = null) {
         isError: true,
       };
     }
-    const api = find('apis', tool.apiId);
-    if (!api) {
-      logCall({
-        kind: 'mcp',
-        traceId,
-        mcpServer: serverRec.name,
-        toolName,
-        status: 404,
-        request: { arguments: args },
-        response: { error: 'API 不存在或已删除' },
-        note: 'API 不存在或已删除',
-      });
-      return { content: [{ type: 'text', text: 'API 不存在或已删除' }], isError: true };
-    }
-
     const started = Date.now();
+    let api = null;
     try {
-      const mapped = mapToolArgs(api, args);
-      const result = await executeApi(
-        api,
-        { ...mapped, headers: {}, method: api.method, path: api.path },
-        { internal: true }
-      );
+      let result;
+      if (tool.kind === 'platform-endpoint') {
+        result = await executePlatformEndpoint(tool, args);
+      } else {
+        api = find('apis', tool.apiId);
+        if (!api) throw new Error('API 不存在或已删除');
+        const mapped = mapToolArgs(api, args);
+        result = await executeApi(
+          api,
+          { ...mapped, headers: {}, method: api.method, path: api.path },
+          { internal: true, traceId, entry: 'mcp' }
+        );
+      }
       addLog({
         kind: 'mcp',
         traceId,
-        apiId: api.id,
-        apiName: api.name,
+        apiId: api?.id,
+        apiName: api?.name,
         mcpServer: serverRec.name,
         toolName,
         status: result.status,
@@ -218,8 +229,8 @@ function createMcpServer(serverRec, authInfo, traceId = null) {
       addLog({
         kind: 'mcp',
         traceId,
-        apiId: api.id,
-        apiName: api.name,
+        apiId: api?.id,
+        apiName: api?.name,
         mcpServer: serverRec.name,
         toolName,
         status: 500,
@@ -324,7 +335,7 @@ export async function handleMcpHttp(req, res, slug) {
  * 使用官方 Client 走真实 HTTP 链路做连通性测试。
  */
 export async function testMcpServer(serverRec, { headers = {}, toolName, args } = {}) {
-  const port = process.env.MOCKBRIDGE_PORT || 8790;
+  const port = process.env.MOCKBRIDGE_PORT || 28790;
   const url = new URL(`http://127.0.0.1:${port}/mcp/${serverRec.slug}`);
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: { headers },

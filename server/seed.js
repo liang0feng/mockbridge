@@ -1,4 +1,5 @@
 import { createDefaultSkills } from './skill-defaults.js';
+import { createDefaultRoles } from './platform/security/permissions.js';
 
 const now = new Date().toISOString();
 
@@ -191,7 +192,7 @@ async function parseResponse(ctx, res) {
 
 const quickStartDoc = `# MockBridge 快速开始
 
-MockBridge 是面向 **快速 Demo 与联调** 的集成 Mock 平台：Mock API、外部接口连接器、MCP Server、统一认证与在线脚本，一处置办。
+MockBridge 是面向 **快速 Demo 与联调** 的集成 Mock 平台：Mock API、在线脚本 API、外部接口连接器、MCP Server、统一认证与在线脚本，一处置办。
 
 ## 能力全景
 
@@ -202,13 +203,16 @@ flowchart LR
   B --> AUTH1{API 认证 SPI}
   M --> AUTH2{MCP 认证 SPI}
   AUTH1 --> C{Mock 引擎}
+  AUTH1 --> S{脚本 API}
   AUTH1 --> D(连接器脚本)
   C --> E[(Mock 数据集)]
+  S -->|HTTP| G[外部系统 API]
   D -->|HTTP| F[外部系统 API]
   subgraph 统一运行时
     AUTH1
     AUTH2
     C
+    S
     D
   end
 \`\`\`
@@ -216,15 +220,16 @@ flowchart LR
 ## 三步跑通一个接口
 
 1. 在 **API 管理** 中新建接口，填写路径（如 \`/users\`）与方法；
-2. 在 **Mock 数据** 页用 AI 生成、Excel 导入或直接粘贴 JSON 数据集；
-3. 复制调用地址，带上认证凭据即可访问。
+2. 选择接口类型：Mock、脚本或连接器；
+3. Mock 可直接用 AI 生成、Excel 导入或粘贴 JSON；脚本用 \`handle(ctx)\` 编写逻辑；连接器负责第三方认证与字段映射；
+4. 复制调用地址，带上认证凭据即可访问。
 
 \`\`\`bash
-curl "http://localhost:8790/gw/users?__page=1&__size=3" \\
+curl "http://localhost:28790/gw/users?__page=1&__size=3" \\
   -H "x-api-key: demo-key-123"
 \`\`\`
 
-> 默认 HTTP 端口：\`8790\`；管理台开发端口：\`5173\`。
+> 默认 HTTP 端口：\`28790\`；管理台开发端口：\`5173\`。
 
 ## 响应包裹约定
 
@@ -252,14 +257,14 @@ async function authenticate(ctx) {
 
 1. 创建一个 **MCP Server**，勾选要开放的一组 API；
 2. 选择 MCP 认证插件；
-3. 用任意 MCP 客户端连接 \`http://localhost:8790/mcp/<slug>\`。
+3. 用任意 MCP 客户端连接 \`http://localhost:28790/mcp/<slug>\`。
 
 \`\`\`json
 {
   "mcpServers": {
     "user-center": {
       "type": "http",
-      "url": "http://localhost:8790/mcp/user-center",
+      "url": "http://localhost:28790/mcp/user-center",
       "headers": { "Authorization": "Bearer mcp-demo-token" }
     }
   }
@@ -268,11 +273,13 @@ async function authenticate(ctx) {
 
 ## 在线脚本调试
 
-认证、连接器、MCP 认证全部支持 **在线编辑 + 调试**。编辑器右侧可构造测试上下文，一键执行并查看日志、返回值与耗时，适合快速迭代认证逻辑。
+脚本 API、连接器、认证与 MCP 认证全部支持 **在线编辑 + 调试**。编辑器可载入模板，保存后构造测试上下文执行并查看日志、返回值与耗时。
+
+脚本 API 可通过 \`http.request\` 使用绝对 URL 同步调用外部 HTTP API。外部鉴权信息应放在脚本配置中，不要硬编码。SSE 边收边推暂未支持，当前会等待外部响应完整返回。
 
 ## 平台自身也是开放对象
 
-管理台背后就是 \`/platform/v1\` 的 HTTP API，UI 全部走这套规范。AI 还可以连接平台能力 MCP \`/mcp/platform\`，直接生成 API、连接器与 MCP Server。对象规范、版本策略与工具清单见「平台 API 与 MCP 规范」文档。
+管理台背后就是 \`/platform/v1\` 的 HTTP API，UI 全部走这套规范。AI 还可以连接平台能力 MCP \`/mcp/platform\`，直接查询、创建和修改 API、脚本、连接器、认证 SPI 与 MCP Server。对象规范、版本策略与工具清单见「平台 API 与 MCP 规范」文档。
 `;
 
 const connectorGuideDoc = `# 连接器脚本开发指南
@@ -317,6 +324,69 @@ flowchart LR
 > 脚本运行在 Node VM 沙箱中，不能访问文件系统与进程。
 `;
 
+const scriptApiGuideDoc = `# 脚本 API 开发指南
+
+脚本 API 适合放置轻量业务逻辑：参数校验、数据转换、组合计算，或同步调用外部 HTTP API。它和 Mock、连接器共用同一套 API 对象、认证、网关和 MCP 工具定义。
+
+## handle(ctx)
+
+\`\`\`javascript
+async function handle(ctx) {
+  const keyword = ctx.request.query.keyword || '';
+  return {
+    keyword,
+    items: [
+      { id: 1, name: '示例记录 A' },
+      { id: 2, name: '示例记录 B' }
+    ].filter((row) => row.name.includes(keyword))
+  };
+}
+\`\`\`
+
+## 上下文
+
+- \`ctx.request\`：\`method / path / requestPath / params / query / body / headers\`
+- \`ctx.config\`：API 编辑页中的脚本配置
+- \`ctx.api\`：当前 API 对象
+- \`log(...)\` / \`console.log(...)\`：写入调用日志
+
+## 调用外部 HTTP API
+
+使用绝对 URL 同步调用外部接口，外部鉴权信息放配置，不硬编码：
+
+\`\`\`javascript
+async function handle(ctx) {
+  const upstream = await http.request({
+    url: 'https://api.example.com/v1/items',
+    method: 'GET',
+    headers: { Authorization: 'Bearer ' + ctx.config.upstreamToken },
+    query: { keyword: ctx.request.query.keyword || '' },
+    timeout: 8000
+  });
+  return {
+    status: upstream.status,
+    body: upstream.data || upstream.text
+  };
+}
+\`\`\`
+
+## 响应控制
+
+返回任意 JSON 会作为响应体；也可以返回：
+
+\`\`\`json
+{
+  "status": 200,
+  "headers": { "x-upstream-status": "200" },
+  "body": { "data": [] }
+}
+\`\`\`
+
+## 边界
+
+当前支持同步等待外部 HTTP 响应。SSE 边收边推需要脚本执行器、网关和客户端链路共同改造，暂列后续版本。
+`;
+
 const mcpDoc = `# MCP 接入说明
 
 ## 端点
@@ -324,7 +394,7 @@ const mcpDoc = `# MCP 接入说明
 每个 MCP Server 暴露一个独立的 Streamable HTTP 端点：
 
 \`\`\`
-http://localhost:8790/mcp/<server-slug>
+http://localhost:28790/mcp/<server-slug>
 \`\`\`
 
 ## 工具从哪来
@@ -332,8 +402,8 @@ http://localhost:8790/mcp/<server-slug>
 MCP Server 绑定一个 API 集合：每个 API 对应一个 MCP Tool。
 
 - 工具名：优先使用 API 上配置的 \`toolName\`，否则由名称生成；
-- 入参 Schema：由 Mock 数据集字段推断（路径参数为必填）；
-- 工具调用：平台内部执行该 API（Mock 或连接器），把 JSON 结果作为 \`text\` 内容返回。
+- 入参 Schema：Mock 由数据集字段推断，脚本与连接器可使用自定义 Schema（路径参数为必填）；
+- 工具调用：平台内部执行该 API（Mock、脚本或连接器），把 JSON 结果作为 \`text\` 内容返回。
 
 ## 认证
 
@@ -355,7 +425,7 @@ async function authenticate(ctx) {
   "mcpServers": {
     "user-center": {
       "type": "http",
-      "url": "http://localhost:8790/mcp/user-center",
+      "url": "http://localhost:28790/mcp/user-center",
       "headers": { "Authorization": "Bearer mcp-demo-token" }
     }
   }
@@ -378,7 +448,7 @@ const platformDoc = `# 平台 API 与 MCP 规范
 
 | 对象 | 关键字段 | 说明 |
 | --- | --- | --- |
-| Api | id, name, method, path, type, authPluginId, mock, connectorId, toolName | Mock 与连接器接口共用 |
+| Api | id, name, method, path, type(mock/script/connector), authPluginId, mock, script, connectorId, toolName | 三类接口共用 |
 | Connector | id, name, code, config | 实现 buildRequest 等入口 |
 | AuthPlugin | id, name, type(api/mcp), code, defaultConfig | 认证 SPI |
 | McpServer | id, name, slug, apiIds, authPluginId | /mcp/&lt;slug&gt; |
@@ -390,7 +460,7 @@ const platformDoc = `# 平台 API 与 MCP 规范
 
 ## 技能与生成会话
 
-资源生成由技能驱动：5 个内置技能覆盖 Mock API、MCP Server、连接器、认证插件与一键 Demo。
+资源生成由技能驱动：内置技能覆盖 Mock API、脚本 API、MCP Server、连接器、认证插件、一键 Demo 与技能生成器。
 
 - 技能内容变化时生成新版本，历史版本保留；
 - 每个版本记录是否内置、是否预置，可随时启用任意历史版本；
@@ -406,7 +476,7 @@ const platformDoc = `# 平台 API 与 MCP 规范
   "mcpServers": {
     "mockbridge-platform": {
       "type": "http",
-      "url": "http://localhost:8790/mcp/platform",
+      "url": "http://localhost:28790/mcp/platform",
       "headers": { "Authorization": "Bearer platform-demo-token" }
     }
   }
@@ -415,10 +485,12 @@ const platformDoc = `# 平台 API 与 MCP 规范
 
 然后让 Agent 依次调用：
 
-1. \`platform_create_api\` — 传 \`name\`、\`path\`、\`prompt\`，平台会生成 Mock 数据并立即在 \`/gw + path\` 可访问；
+1. \`platform_create_api\` — 传 \`name\`、\`path\`、\`type\`；Mock 可传 \`prompt\` 生成数据，脚本传 \`scriptCode\`，连接器传 \`connectorId\`；
 2. \`platform_test_api\` — 立刻验证返回；
 3. \`platform_create_mcp_server\` — 把 API id 放进 \`apiIds\`，得到 \`/mcp/<slug>\` 端点；
 4. \`platform_create_doc\`（\`publish: true\`）— 顺手生成一篇接入文档。
+
+连接器与认证 SPI 同样可通过 \`platform_get_*\` / \`platform_update_*\` 查询和修改脚本内容。
 
 ## 为什么先定规范
 
@@ -431,6 +503,7 @@ const platformDoc = `# 平台 API 与 MCP 规范
 
 export function seedData() {
   return {
+    schemaVersion: 2,
     apis: [
       {
         id: 'api_users',
@@ -501,6 +574,53 @@ export function seedData() {
           delay: 120,
           pagination: false,
           idField: 'orderNo',
+        },
+        connectorId: null,
+        connectorConfig: {},
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: 'api_device_health',
+        name: '设备健康检查',
+        description: '在线脚本示例：读取设备编号并返回运行状态、检查时间与诊断建议。',
+        method: 'GET',
+        path: '/device-health',
+        type: 'script',
+        tags: ['脚本', '示例'],
+        enabled: true,
+        authPluginId: null,
+        authConfig: {},
+        toolName: 'check_device_health',
+        toolDescription: '按设备编号生成设备健康检查结果',
+        mcpInputSchema: {
+          type: 'object',
+          properties: {
+            deviceNo: { type: 'string', description: '设备编号，例如 DEV-1001' },
+          },
+        },
+        mock: null,
+        script: {
+          code: `async function handle(ctx) {
+  const deviceNo = ctx.request.query.deviceNo || 'DEV-1001';
+  const seed = Array.from(deviceNo).reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+  const status = seed % 5 === 0 ? 'warning' : 'healthy';
+  log('check device', deviceNo, status);
+  return {
+    deviceNo,
+    status,
+    checkedAt: new Date().toISOString(),
+    metrics: {
+      temperature: 36 + (seed % 8),
+      vibration: Number((0.12 + (seed % 7) / 100).toFixed(2)),
+      uptimeHours: 1200 + (seed % 500)
+    },
+    advice: status === 'healthy' ? '运行正常，无需处理' : '建议检查散热与轴承状态'
+  };
+}`,
+          config: {},
+          wrapper: 'raw',
+          timeoutMs: 8000,
         },
         connectorId: null,
         connectorConfig: {},
@@ -667,6 +787,18 @@ export function seedData() {
         updatedAt: now,
       },
       {
+        id: 'doc_script_api',
+        title: '脚本 API 开发指南',
+        slug: 'script-api-guide',
+        summary: 'handle(ctx) 契约、外部 HTTP API 调用、响应控制与 SSE 边界。',
+        content: scriptApiGuideDoc,
+        status: 'published',
+        updatedBy: 'MockBridge',
+        publishedAt: now,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
         id: 'doc_mcp',
         title: 'MCP 接入说明',
         slug: 'mcp-guide',
@@ -691,8 +823,15 @@ export function seedData() {
         updatedAt: now,
       },
     ],
+    docVersions: [],
+    docFolders: [],
+    docTags: [],
+    docPermissions: [],
+    users: [],
+    roles: createDefaultRoles(),
     skills: createDefaultSkills(),
     sessions: [],
+    apiExamples: [],
     logs: [],
     settings: {
       siteName: 'MockBridge',

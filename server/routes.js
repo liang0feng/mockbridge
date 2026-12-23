@@ -6,18 +6,17 @@ import {
   insert,
   update,
   remove,
-  getDb,
-  persist,
   getSettings,
   setSettings,
   normalizeSettings,
   addLog,
+  trimLogs,
   resetDb,
 } from './store.js';
 import { runAuth } from './auth.js';
 import { executeConnector, clearConnectorTokenCache } from './connector.js';
-import { executeApi, extractPathParams } from './executor.js';
-import { buildMcpTools, testMcpServer, inferInputSchema } from './mcp.js';
+import { executeScriptApi } from './script-api.js';
+import { buildMcpTools, testMcpServer } from './mcp.js';
 import { generateMock } from './ai.js';
 import {
   listSkills,
@@ -40,10 +39,21 @@ import {
 import { testLLM, normalizeLLM, endpointFor } from './llm.js';
 import {
   buildPlatformSpec,
+  ENDPOINTS,
   PLATFORM_API_VERSION,
   PLATFORM_API_BASE,
   PLATFORM_MCP_TOOLS,
+  platformEndpointId,
 } from './platform-spec.js';
+import { publicBaseUrl } from './base-path.js';
+import { permissionMiddleware } from './platform/security/rbac.service.js';
+import { createAccessRouter } from './http/routes/access.routes.js';
+import { createDocumentTaxonomyRouter } from './http/routes/document-taxonomy.routes.js';
+import { createDocumentRouter } from './http/routes/document.routes.js';
+import { createLogRouter } from './http/routes/log.routes.js';
+import { createApiExampleRouter } from './http/routes/api-example.routes.js';
+import { createApiRouter } from './http/routes/api.routes.js';
+import { assertValidScript } from './modules/ai/index.js';
 
 const wrap = (fn) => async (req, res) => {
   try {
@@ -60,13 +70,6 @@ const bad = (message, status = 400) => {
   err.status = status;
   return err;
 };
-
-function normalizePath(p) {
-  let path = String(p || '').trim();
-  if (!path.startsWith('/')) path = '/' + path;
-  path = path.replace(/\/+$/, '');
-  return path || '/';
-}
 
 function slugify(input, fallback) {
   let s = String(input || '')
@@ -90,62 +93,6 @@ function parseMaybeJSON(value, field) {
   return value;
 }
 
-function validateApi(input, id) {
-  const name = String(input.name || '').trim();
-  if (!name) throw bad('接口名称不能为空');
-  const method = String(input.method || 'GET').toUpperCase();
-  if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'ANY'].includes(method)) throw bad('不支持的 HTTP 方法');
-  const path = normalizePath(input.path);
-  if (method === 'ANY' && path === '/') throw bad('根路径不能使用 ANY 方法');
-
-  const dup = all('apis').find((a) => a.id !== id && a.method === method && normalizePath(a.path) === path);
-  if (dup) throw bad(`已存在同路径同方法的接口：${method} ${path}（${dup.name}）`);
-
-  const type = input.type === 'connector' ? 'connector' : 'mock';
-  const api = {
-    name,
-    description: String(input.description || ''),
-    method,
-    path,
-    type,
-    tags: Array.isArray(input.tags) ? input.tags.filter(Boolean).slice(0, 12) : [],
-    enabled: input.enabled !== false,
-    authPluginId: input.authPluginId || null,
-    authConfig: parseMaybeJSON(input.authConfig || {}, '认证配置') || {},
-    toolName: String(input.toolName || '').trim(),
-    toolDescription: String(input.toolDescription || '').trim(),
-    mcpInputSchema: input.mcpInputSchema ? parseMaybeJSON(input.mcpInputSchema, 'MCP 入参 Schema') : null,
-    mock: null,
-    connectorId: null,
-    connectorConfig: parseMaybeJSON(input.connectorConfig || {}, '连接器配置') || {},
-  };
-
-  if (type === 'connector') {
-    const conn = find('connectors', input.connectorId);
-    if (!conn) throw bad('请选择一个有效的连接器');
-    api.connectorId = conn.id;
-  } else {
-    const mock = input.mock || {};
-    let dataset = mock.dataset;
-    dataset = parseMaybeJSON(dataset, 'Mock 数据');
-    if (dataset == null) dataset = [];
-    if (!Array.isArray(dataset)) throw bad('Mock 数据集必须是 JSON 数组');
-    if (dataset.some((row) => !row || typeof row !== 'object' || Array.isArray(row))) {
-      throw bad('Mock 数据集的每一行都必须是 JSON 对象');
-    }
-    api.mock = {
-      dataset,
-      wrapper: mock.wrapper === 'standard' ? 'standard' : 'raw',
-      delay: Math.max(0, Math.min(Number(mock.delay) || 0, 15000)),
-      pagination: mock.pagination !== false,
-      idField: String(mock.idField || 'id'),
-      errorRate: Math.max(0, Math.min(Number(mock.errorRate) || 0, 100)),
-    };
-  }
-
-  return api;
-}
-
 function validateMcpServer(input, id) {
   const name = String(input.name || '').trim();
   if (!name) throw bad('MCP Server 名称不能为空');
@@ -156,52 +103,67 @@ function validateMcpServer(input, id) {
   }
   const dup = all('mcpServers').find((s) => s.id !== id && s.slug === slug);
   if (dup) throw bad(`slug 已被「${dup.name}」占用`);
+  const existing = id ? find('mcpServers', id) : null;
+  if (existing?.system && slug !== existing.slug) {
+    throw bad('平台预置 MCP Server 的端点 slug 不可修改', 409);
+  }
 
   const apiIds = Array.isArray(input.apiIds) ? [...new Set(input.apiIds)] : [];
   for (const aid of apiIds) if (!find('apis', aid)) throw bad(`API 不存在: ${aid}`);
-
+  const platformEndpointIds = Array.isArray(input.platformEndpointIds)
+    ? [...new Set(input.platformEndpointIds)]
+    : [];
+  const knownPlatformEndpoints = new Set(ENDPOINTS.map(platformEndpointId));
+  for (const endpointId of platformEndpointIds) {
+    if (!knownPlatformEndpoints.has(endpointId)) {
+      throw bad(`平台 API 端点不存在: ${endpointId}`);
+    }
+  }
   return {
     name,
     slug,
     description: String(input.description || ''),
     apiIds,
+    platformEndpointIds,
     authPluginId: input.authPluginId || null,
     authConfig: parseMaybeJSON(input.authConfig || {}, 'MCP 认证配置') || {},
     enabled: input.enabled !== false,
+    ...(existing?.system ? { system: true, scope: existing.scope || 'platform' } : {}),
   };
-}
-
-function ensureApiReferencesClean(apiId) {
-  for (const s of all('mcpServers')) {
-    if (Array.isArray(s.apiIds) && s.apiIds.includes(apiId)) {
-      update('mcpServers', s.id, { apiIds: s.apiIds.filter((x) => x !== apiId) });
-    }
-  }
 }
 
 export function createAdminRouter() {
   const r = express.Router();
+  r.use(permissionMiddleware());
+  r.use(createAccessRouter());
+  r.use(createDocumentTaxonomyRouter());
+  r.use(createDocumentRouter());
+  r.use(createLogRouter());
+  r.use(createApiRouter());
+  r.use(createApiExampleRouter());
 
   /* ----------------------------- meta / stats ----------------------------- */
 
   r.get('/meta', wrap((req, res) => {
-    const proto = req.get('x-forwarded-proto') || req.protocol;
-    const port = Number(process.env.MOCKBRIDGE_PORT) || 8790;
+    const port = Number(process.env.MOCKBRIDGE_PORT) || 28790;
+    const publicBase = publicBaseUrl();
     res.json({
       siteName: getSettings().siteName || 'MockBridge',
-      baseUrl: `${proto}://${req.get('host')}`,
-      directBaseUrl: `http://localhost:${port}`,
+      baseUrl: publicBase,
+      directBaseUrl: publicBase,
       port,
       version: '1.0.0',
       apiVersion: PLATFORM_API_VERSION,
       platformBase: PLATFORM_API_BASE,
-      platformMcpEndpoint: `http://localhost:${port}/mcp/platform`,
+      platformMcpEndpoint: `${publicBase}/mcp/platform`,
       counts: {
         apis: all('apis').length,
         connectors: all('connectors').length,
         authPlugins: all('authPlugins').length,
         mcpServers: all('mcpServers').length,
         docs: all('docs').length,
+        users: all('users').length,
+        roles: all('roles').length,
         skills: all('skills').length,
         sessions: all('sessions').length,
         platformTools: PLATFORM_MCP_TOOLS.length,
@@ -210,8 +172,7 @@ export function createAdminRouter() {
   }));
 
   r.get('/spec', wrap((req, res) => {
-    const port = Number(process.env.MOCKBRIDGE_PORT) || 8790;
-    res.json(buildPlatformSpec({ baseUrl: `http://localhost:${port}` }));
+    res.json(buildPlatformSpec({ baseUrl: publicBaseUrl() }));
   }));
 
   r.get('/stats', wrap((req, res) => {
@@ -252,120 +213,6 @@ export function createAdminRouter() {
 
   /* -------------------------------- apis --------------------------------- */
 
-  r.get('/apis', wrap((req, res) => {
-    const list = all('apis').map((a) => {
-      const mockMeta = a.type === 'mock' && a.mock
-        ? {
-            records: Array.isArray(a.mock.dataset) ? a.mock.dataset.length : 0,
-            fields: a.mock.dataset && a.mock.dataset[0] ? Object.keys(a.mock.dataset[0]) : [],
-            wrapper: a.mock.wrapper,
-          }
-        : null;
-      return {
-        ...a,
-        mockMeta,
-        authPlugin: a.authPluginId ? (find('authPlugins', a.authPluginId) || {}).name || null : null,
-        connector: a.connectorId ? (find('connectors', a.connectorId) || {}).name || null : null,
-        usedInMcp: all('mcpServers').filter((s) => s.apiIds && s.apiIds.includes(a.id)).map((s) => s.name),
-      };
-    });
-    res.json(list);
-  }));
-
-  r.post('/apis', wrap((req, res) => {
-    const api = validateApi(req.body, null);
-    res.json(insert('apis', api));
-  }));
-
-  r.get('/apis/:id', wrap((req, res) => {
-    const api = find('apis', req.params.id);
-    if (!api) throw bad('API 不存在', 404);
-    res.json({ ...api, inferredSchema: inferInputSchema(api), pathParams: extractPathParams(api.path) });
-  }));
-
-  r.put('/apis/:id', wrap((req, res) => {
-    if (!find('apis', req.params.id)) throw bad('API 不存在', 404);
-    const api = validateApi(req.body, req.params.id);
-    res.json(update('apis', req.params.id, api));
-  }));
-
-  r.delete('/apis/:id', wrap((req, res) => {
-    if (!remove('apis', req.params.id)) throw bad('API 不存在', 404);
-    ensureApiReferencesClean(req.params.id);
-    res.json({ ok: true });
-  }));
-
-  r.post('/apis/:id/duplicate', wrap((req, res) => {
-    const api = find('apis', req.params.id);
-    if (!api) throw bad('API 不存在', 404);
-    let suffix = 1;
-    let path = api.path + '-copy';
-    while (all('apis').some((a) => a.method === api.method && a.path === path)) {
-      suffix += 1;
-      path = api.path + '-copy-' + suffix;
-    }
-    const copy = {
-      ...api,
-      id: undefined,
-      name: api.name + ' 副本',
-      path,
-      toolName: api.toolName ? api.toolName + '_copy' : '',
-      createdAt: undefined,
-      updatedAt: undefined,
-    };
-    res.json(insert('apis', copy));
-  }));
-
-  r.post('/apis/:id/execute', wrap(async (req, res) => {
-    const api = find('apis', req.params.id);
-    if (!api) throw bad('API 不存在', 404);
-    const { query = {}, body, params = {}, headers = {}, withAuth = false } = req.body || {};
-
-    const started = Date.now();
-    let auth = { ok: true, identity: { subject: 'debugger', type: 'debug' }, logs: [] };
-    if (withAuth && api.authPluginId) {
-      auth = await runAuth(find('authPlugins', api.authPluginId), {
-        headers,
-        query,
-        body,
-        method: api.method,
-        path: api.path,
-        api,
-        config: api.authConfig || {},
-      });
-    }
-    if (!auth.ok) {
-      return res.json({
-        ok: false,
-        stage: 'auth',
-        auth,
-        status: auth.status || 401,
-        message: auth.message,
-        logs: auth.logs,
-        ms: Date.now() - started,
-      });
-    }
-
-    const result = await executeApi(api, {
-      query,
-      params,
-      body,
-      headers,
-      method: api.method,
-      path: api.path,
-    });
-    res.json({
-      ok: result.status < 400,
-      stage: 'execute',
-      auth,
-      status: result.status,
-      body: result.body,
-      logs: result.logs || [],
-      upstreamStatus: result.upstreamStatus,
-      ms: result.ms,
-    });
-  }));
-
   /* ------------------------------ connectors ----------------------------- */
 
   r.get('/connectors', wrap((req, res) => {
@@ -378,7 +225,7 @@ export function createAdminRouter() {
   r.post('/connectors', wrap((req, res) => {
     const name = String(req.body.name || '').trim();
     if (!name) throw bad('连接器名称不能为空');
-    if (!String(req.body.code || '').includes('buildRequest')) throw bad('脚本必须实现 buildRequest(ctx) 函数');
+    assertValidScript(req.body.code, 'connector');
     res.json(insert('connectors', {
       name,
       description: String(req.body.description || ''),
@@ -396,9 +243,7 @@ export function createAdminRouter() {
 
   r.put('/connectors/:id', wrap((req, res) => {
     if (!find('connectors', req.params.id)) throw bad('连接器不存在', 404);
-    if (req.body.code !== undefined && !String(req.body.code).includes('buildRequest')) {
-      throw bad('脚本必须实现 buildRequest(ctx) 函数');
-    }
+    if (req.body.code !== undefined) assertValidScript(req.body.code, 'connector');
     clearConnectorTokenCache(req.params.id);
     res.json(update('connectors', req.params.id, {
       name: req.body.name,
@@ -439,7 +284,7 @@ export function createAdminRouter() {
   r.post('/auth-plugins', wrap((req, res) => {
     const name = String(req.body.name || '').trim();
     if (!name) throw bad('插件名称不能为空');
-    if (!String(req.body.code || '').includes('authenticate')) throw bad('脚本必须实现 authenticate(ctx) 函数');
+    assertValidScript(req.body.code, 'auth');
     res.json(insert('authPlugins', {
       name,
       type: req.body.type === 'mcp' ? 'mcp' : 'api',
@@ -458,9 +303,7 @@ export function createAdminRouter() {
 
   r.put('/auth-plugins/:id', wrap((req, res) => {
     if (!find('authPlugins', req.params.id)) throw bad('认证插件不存在', 404);
-    if (req.body.code !== undefined && !String(req.body.code).includes('authenticate')) {
-      throw bad('脚本必须实现 authenticate(ctx) 函数');
-    }
+    if (req.body.code !== undefined) assertValidScript(req.body.code, 'auth');
     res.json(update('authPlugins', req.params.id, {
       name: req.body.name,
       type: req.body.type === 'mcp' ? 'mcp' : 'api',
@@ -530,6 +373,8 @@ export function createAdminRouter() {
   }));
 
   r.delete('/mcp-servers/:id', wrap((req, res) => {
+    const server = find('mcpServers', req.params.id);
+    if (server?.system) throw bad('平台预置 MCP Server 不可删除，可停用或调整绑定', 409);
     if (!remove('mcpServers', req.params.id)) throw bad('MCP Server 不存在', 404);
     res.json({ ok: true });
   }));
@@ -552,69 +397,6 @@ export function createAdminRouter() {
       note: result.ok ? '连通性测试通过' : '连通性测试失败: ' + result.error,
     });
     res.json(result);
-  }));
-
-  /* -------------------------------- docs --------------------------------- */
-
-  r.get('/docs', wrap((req, res) => {
-    res.json(all('docs').map(({ content, ...rest }) => ({
-      ...rest,
-      excerpt: String(content || '').replace(/[#>*`~\-]/g, '').slice(0, 120),
-    })));
-  }));
-
-  r.post('/docs', wrap((req, res) => {
-    const title = String(req.body.title || '').trim();
-    if (!title) throw bad('文档标题不能为空');
-    let slug = slugify(req.body.slug || title, 'doc-' + Math.random().toString(36).slice(2, 8));
-    if (all('docs').some((d) => d.slug === slug)) slug = slug + '-' + Math.random().toString(36).slice(2, 5);
-    res.json(insert('docs', {
-      title,
-      slug,
-      summary: String(req.body.summary || ''),
-      content: String(req.body.content || '# ' + title + '\n'),
-      status: 'draft',
-      publishedAt: null,
-      updatedBy: 'MockBridge',
-    }));
-  }));
-
-  r.get('/docs/:id', wrap((req, res) => {
-    const d = find('docs', req.params.id);
-    if (!d) throw bad('文档不存在', 404);
-    res.json(d);
-  }));
-
-  r.put('/docs/:id', wrap((req, res) => {
-    const doc = find('docs', req.params.id);
-    if (!doc) throw bad('文档不存在', 404);
-    const patch = {
-      title: req.body.title !== undefined ? String(req.body.title).trim() : doc.title,
-      slug: req.body.slug ? slugify(req.body.slug, doc.slug) : doc.slug,
-      summary: req.body.summary !== undefined ? String(req.body.summary) : doc.summary,
-      content: req.body.content !== undefined ? String(req.body.content) : doc.content,
-      status: doc.status,
-      updatedBy: 'MockBridge',
-    };
-    if (all('docs').some((d) => d.id !== doc.id && d.slug === patch.slug)) throw bad('文档 slug 已被占用');
-    res.json(update('docs', doc.id, patch));
-  }));
-
-  r.delete('/docs/:id', wrap((req, res) => {
-    if (!remove('docs', req.params.id)) throw bad('文档不存在', 404);
-    res.json({ ok: true });
-  }));
-
-  r.post('/docs/:id/publish', wrap((req, res) => {
-    const doc = find('docs', req.params.id);
-    if (!doc) throw bad('文档不存在', 404);
-    res.json(update('docs', doc.id, { status: 'published', publishedAt: new Date().toISOString() }));
-  }));
-
-  r.post('/docs/:id/unpublish', wrap((req, res) => {
-    const doc = find('docs', req.params.id);
-    if (!doc) throw bad('文档不存在', 404);
-    res.json(update('docs', doc.id, { status: 'draft', publishedAt: null }));
   }));
 
   /* ------------------------------- scripts ------------------------------- */
@@ -688,6 +470,66 @@ async function authenticate(ctx) {
   }
   return { ok: true, identity: { subject: 'agent', type: 'mcp' } };
 }`,
+    scriptApi: `// 脚本 API：实现 handle(ctx) 即可对外提供接口
+// ctx.request: { method, path, requestPath, params, query, body, headers }
+// ctx.config:  脚本配置（可在 API 编辑页维护）
+// 返回值可以是任意 JSON；也可以返回 { status, body, headers } 控制响应
+// 注入工具: http.request / utils / crypto / log / console
+
+async function handle(ctx) {
+  const keyword = ctx.request.query.keyword || '';
+  const rows = [
+    { id: 1, name: '示例记录 A', status: 'active' },
+    { id: 2, name: '示例记录 B', status: 'active' }
+  ];
+  return {
+    status: 200,
+    body: {
+      keyword,
+      count: rows.length,
+      items: rows.filter((row) => !keyword || row.name.includes(keyword)),
+      handledAt: new Date().toISOString()
+    }
+  };
+}`,
+    scriptApiExternal: `// 调用外部 HTTP API：使用绝对 URL
+// 外部 token 从 ctx.config 或环境侧配置注入，不要硬编码
+// 注意：当前支持同步等待外部响应；SSE 边收边推计划在后续版本支持
+
+async function handle(ctx) {
+  const upstream = await http.request({
+    url: 'https://api.example.com/v1/items',
+    method: 'GET',
+    headers: {
+      Authorization: 'Bearer ' + (ctx.config.upstreamToken || ''),
+      Accept: 'application/json'
+    },
+    query: {
+      keyword: ctx.request.query.keyword || ''
+    },
+    timeout: 8000
+  });
+
+  if (upstream.status >= 400) {
+    return {
+      status: upstream.status,
+      body: {
+        code: upstream.status,
+        message: '外部 API 调用失败',
+        upstream: upstream.data || upstream.text
+      }
+    };
+  }
+
+  return {
+    status: 200,
+    headers: { 'x-upstream-status': String(upstream.status) },
+    body: {
+      source: 'external-api',
+      data: upstream.data ?? upstream.text
+    }
+  };
+}`,
   };
 
   r.get('/scripts/templates', (req, res) => res.json(templates));
@@ -695,6 +537,7 @@ async function authenticate(ctx) {
   r.post('/scripts/test-connector', wrap(async (req, res) => {
     const { code, connectorId, request, config, apiId } = req.body || {};
     if (!code) throw bad('脚本不能为空');
+    assertValidScript(code, 'connector');
     const api = apiId ? find('apis', apiId) : null;
     const virtual = {
       id: connectorId || '__preview__',
@@ -712,6 +555,7 @@ async function authenticate(ctx) {
   r.post('/scripts/test-auth', wrap(async (req, res) => {
     const { code, name = '预览认证', type = 'api', headers = {}, query = {}, body, method, path, config, apiId, serverId } = req.body || {};
     if (!code) throw bad('脚本不能为空');
+    assertValidScript(code, 'auth');
     const plugin = {
       id: '__preview__',
       name,
@@ -729,6 +573,34 @@ async function authenticate(ctx) {
       config,
       api: apiId ? find('apis', apiId) : undefined,
       server: serverId ? find('mcpServers', serverId) : undefined,
+    });
+    res.json(result);
+  }));
+
+  r.post('/scripts/test-api', wrap(async (req, res) => {
+    const { code, config = {}, wrapper = 'raw', timeoutMs, request = {} } = req.body || {};
+    if (!code) throw bad('脚本不能为空');
+    assertValidScript(code, 'script');
+    const virtual = {
+      id: '__preview__',
+      name: '预览脚本 API',
+      method: String(request.method || 'GET').toUpperCase(),
+      path: request.path || '/preview',
+      type: 'script',
+      script: {
+        code,
+        config,
+        wrapper: wrapper === 'standard' ? 'standard' : 'raw',
+        timeoutMs,
+      },
+    };
+    const result = await executeScriptApi(virtual, {
+      method: virtual.method,
+      path: request.path || virtual.path,
+      params: request.params || {},
+      query: request.query || {},
+      body: request.body,
+      headers: request.headers || {},
     });
     res.json(result);
   }));
@@ -757,97 +629,6 @@ async function authenticate(ctx) {
     res.json(result);
   }));
 
-  r.get('/logs', wrap((req, res) => {
-    const { traceId, kind, status, path, method, apiId, sessionId, since } = req.query;
-    const limit = Math.min(Math.max(Number(req.query.limit) || 80, 1), 300);
-
-    let list = all('logs');
-    if (traceId) list = list.filter((log) => log.traceId === traceId);
-    if (kind) list = list.filter((log) => log.kind === kind);
-    if (method) list = list.filter((log) => log.method === String(method).toUpperCase());
-    if (apiId) list = list.filter((log) => log.apiId === apiId);
-    if (sessionId) list = list.filter((log) => log.sessionId === sessionId);
-    if (path) {
-      const keyword = String(path).toLowerCase();
-      list = list.filter((log) => String(log.path || '').toLowerCase().includes(keyword));
-    }
-    if (status) {
-      if (status === 'error') list = list.filter((log) => Number(log.status) >= 400);
-      else if (status === 'ok') list = list.filter((log) => Number(log.status) < 400);
-      else list = list.filter((log) => Number(log.status) === Number(status));
-    }
-    if (since) {
-      const from = new Date(String(since)).getTime();
-      if (Number.isFinite(from)) list = list.filter((log) => new Date(log.at).getTime() >= from);
-    }
-
-    const items = list.slice(0, limit).map(({ request, response, upstreamLogs, ...rest }) => ({
-      ...rest,
-      hasDetail: Boolean(request || response || upstreamLogs),
-    }));
-    res.json(items);
-  }));
-
-  r.get('/logs/stats', wrap((req, res) => {
-    const list = all('logs');
-    const since24 = Date.now() - 24 * 3600 * 1000;
-    const recent = list.filter((log) => new Date(log.at).getTime() >= since24);
-    const byKind = recent.reduce((acc, log) => {
-      acc[log.kind || 'unknown'] = (acc[log.kind || 'unknown'] || 0) + 1;
-      return acc;
-    }, {});
-    const topPaths = Object.entries(
-      recent.reduce((acc, log) => {
-        const key = `${log.method || 'GET'} ${log.path || ''}`;
-        acc[key] = (acc[key] || 0) + 1;
-        return acc;
-      }, {})
-    )
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10)
-      .map(([path, count]) => ({ path, count }));
-    res.json({
-      total: list.length,
-      last24h: recent.length,
-      errors: list.filter((log) => Number(log.status) >= 400).length,
-      errors24h: recent.filter((log) => Number(log.status) >= 400).length,
-      byKind,
-      topPaths,
-      traceCount: new Set(list.map((log) => log.traceId).filter(Boolean)).size,
-      recentErrors: list
-        .filter((log) => Number(log.status) >= 400)
-        .slice(0, 10)
-        .map(({ request, response, ...rest }) => ({ ...rest, hasDetail: Boolean(request || response) })),
-    });
-  }));
-
-  r.get('/logs/:id', wrap((req, res) => {
-    const log = find('logs', req.params.id);
-    if (!log) throw bad('调用日志不存在', 404);
-    res.json(log);
-  }));
-
-  r.get('/traces/:traceId', wrap((req, res) => {
-    const logs = all('logs')
-      .filter((log) => log.traceId === req.params.traceId)
-      .sort((a, b) => new Date(a.at) - new Date(b.at));
-    if (!logs.length) throw bad('traceId 不存在', 404);
-    res.json({
-      traceId: req.params.traceId,
-      count: logs.length,
-      startedAt: logs[0].at,
-      endedAt: logs[logs.length - 1].at,
-      logs,
-    });
-  }));
-
-  r.delete('/logs', wrap((req, res) => {
-    const db = getDb();
-    db.logs.length = 0;
-    persist();
-    res.json({ ok: true });
-  }));
-
   /* ------------------------------- settings ------------------------------ */
 
   r.get('/settings', wrap((req, res) => {
@@ -860,6 +641,10 @@ async function authenticate(ctx) {
         baseUrl: llm.baseUrl,
         model: llm.model,
         maxTokens: llm.maxTokens,
+        maxTokensUnit: 'tokens',
+        maxTokensRange: { min: 64, max: 1000000 },
+        maxTokensDescription:
+          '单次模型请求允许生成的最大响应输出长度；不是上下文窗口，实际上限仍受模型和供应商限制。',
         temperature: llm.temperature,
         apiVersion: llm.apiVersion,
         endpoint: llm.baseUrl ? endpointFor(llm) : '',
@@ -899,11 +684,7 @@ async function authenticate(ctx) {
       agent: merged.agent,
       logs: merged.logs,
     });
-    const db = getDb();
-    if (db.logs.length > merged.logs.retention) {
-      db.logs.length = merged.logs.retention;
-      persist();
-    }
+    trimLogs(merged.logs.retention);
     res.json({ ok: true, settings: { agent: merged.agent, logs: merged.logs } });
   }));
 
@@ -977,13 +758,35 @@ async function authenticate(ctx) {
   r.post('/studio/sessions/:id/messages', wrap(async (req, res) => {
     const content = String(req.body?.content || '').trim();
     if (!content) throw bad('消息不能为空');
-    res.json(await sendSessionMessage(req.params.id, content, { traceId: req.traceId }));
+    res.json(await sendSessionMessage(req.params.id, content, {
+      traceId: req.traceId,
+      contextDocIds: Array.isArray(req.body?.contextDocIds) ? req.body.contextDocIds : [],
+    }));
   }));
 
   r.post('/reset-demo', wrap((req, res) => {
     resetDb();
     res.json({ ok: true });
   }));
+
+  r.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status =
+      err.code === 'LIMIT_FILE_SIZE'
+        ? 413
+        : err.status || 500;
+    res.status(status).json({
+      code:
+        err.code === 'LIMIT_FILE_SIZE'
+          ? 'FILE_TOO_LARGE'
+          : err.code || 'PLATFORM_ERROR',
+      message:
+        err.code === 'LIMIT_FILE_SIZE'
+          ? '文件超过上传大小限制'
+          : err.message || '服务器内部错误',
+      detail: err.detail,
+    });
+  });
 
   return r;
 }

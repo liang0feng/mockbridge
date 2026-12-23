@@ -4,7 +4,7 @@
  */
 export async function resolvePlatformToken(explicit) {
   if (explicit) return explicit;
-  const base = process.env.MOCKBRIDGE_URL || 'http://127.0.0.1:8790';
+  const base = process.env.MOCKBRIDGE_URL || 'http://127.0.0.1:28790';
   try {
     const res = await fetch(`${base}/platform/v1/auth-plugins/auth_platform`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

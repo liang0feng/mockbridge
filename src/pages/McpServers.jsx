@@ -5,10 +5,11 @@ import { CodeOutlined, PlusOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
 import { useApi } from '../hooks.js';
 import { AddButton, CopyButton, EmptyState, LoadingBlock, PageHeader } from '../components/index.jsx';
+import { appPath, PUBLIC_BASE_URL } from '../base-path.js';
 
 function PlatformCard({ onClick, toolCount = 19 }) {
   return (
-    <div className="resource-card" onClick={onClick} role="button" tabIndex={0} style={{ borderColor: '#EBD89A' }}>
+    <div className="resource-card" onClick={onClick} role="button" tabIndex={0} style={{ borderColor: 'var(--warn-bg)' }}>
       <div className="resource-card-head">
         <div style={{ minWidth: 0 }}>
           <div className="resource-name">平台能力 MCP</div>
@@ -34,7 +35,7 @@ export default function McpServers() {
   const navigate = useNavigate();
   const list = useApi(() => api.get('/platform/v1/mcp-servers'), []);
   const meta = useApi(() => api.get('/platform/v1/meta'), []);
-  const baseUrl = meta.data?.directBaseUrl || 'http://localhost:8790';
+  const baseUrl = meta.data?.directBaseUrl || PUBLIC_BASE_URL;
 
   return (
     <div className="page">
@@ -50,7 +51,7 @@ export default function McpServers() {
             <span className="hint">
               端点格式 <code>{baseUrl}/mcp/&lt;slug&gt;</code> · 无状态 Streamable HTTP · 工具调用直接复用 API 执行引擎
             </span>
-            <a className="link-arrow" href="/p/mcp-guide" target="_blank" rel="noreferrer">
+            <a className="link-arrow" href={appPath('/p/mcp-guide')} target="_blank" rel="noreferrer">
               接入说明
             </a>
           </div>
@@ -70,6 +71,7 @@ export default function McpServers() {
 
           {(list.data || []).map((server) => {
             const endpoint = `${baseUrl}/mcp/${server.slug}`;
+            const toolCount = server.tools?.length || 0;
             return (
               <div
                 className="resource-card"
@@ -90,7 +92,11 @@ export default function McpServers() {
                 </div>
 
                 <div className="row" style={{ marginTop: 12 }}>
-                  <span className="chip signal">{server.tools?.length || 0} 个工具</span>
+                  <span className="chip signal">{toolCount} 个工具</span>
+                  {server.system && <span className="chip">平台预置</span>}
+                  {server.platformEndpointIds?.length ? (
+                    <span className="chip">平台 API {server.platformEndpointIds.length}</span>
+                  ) : null}
                   <span className="chip">{server.authPlugin || '公开访问'}</span>
                   <span className="chip mono">/mcp/{server.slug}</span>
                 </div>

@@ -6,7 +6,7 @@
 import http from 'node:http';
 import { runAgentLoop } from '../server/studio.js';
 
-const API_BASE = 'http://127.0.0.1:8790/platform/v1';
+const API_BASE = 'http://127.0.0.1:28790/platform/v1';
 const suffix = Math.random().toString(36).slice(2, 6);
 const argsByMode = {
   openai: {

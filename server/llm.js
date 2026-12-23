@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import dns from 'node:dns';
 import { getSettings } from './store.js';
+
+dns.setDefaultResultOrder?.('ipv4first');
 
 export const PROTOCOLS = ['openai', 'anthropic'];
 
@@ -15,7 +18,7 @@ export function normalizeLLM(input = {}) {
     baseUrl: String(input.baseUrl || '').trim(),
     model: String(input.model || '').trim(),
     apiKey: String(input.apiKey || ''),
-    maxTokens: Math.max(64, Math.min(Number(input.maxTokens) || 2048, 16384)),
+    maxTokens: Math.max(64, Math.min(Number(input.maxTokens) || 2048, 1000000)),
     temperature: Number.isFinite(Number(input.temperature))
       ? Math.max(0, Math.min(Number(input.temperature), 2))
       : 0.4,
@@ -33,6 +36,39 @@ export function endpointFor(llm) {
   }
   if (/\/chat\/completions$/i.test(raw)) return raw;
   return raw + '/chat/completions';
+}
+
+function describeFetchError(err, url) {
+  const cause = err?.cause;
+  const nested = Array.isArray(cause?.errors) ? cause.errors[0] : null;
+  const code = cause?.code || nested?.code || '';
+  const host = (() => {
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
+  })();
+
+  if (err?.name === 'TimeoutError' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'ETIMEDOUT') {
+    return `连接 ${host} 超时。请检查网络、防火墙或模型服务可用性。`;
+  }
+  if (code === 'EACCES') {
+    return `无法连接 ${host}：当前进程没有外网访问权限（EACCES）。请从有网络权限的终端或服务进程启动后端，或配置可用的网络代理。`;
+  }
+  if (code === 'ENOTFOUND') {
+    return `无法解析模型服务域名 ${host}。请检查接口地址或 DNS 配置。`;
+  }
+  if (code === 'ECONNREFUSED') {
+    return `模型服务拒绝连接 ${host}。请确认地址、端口和服务状态。`;
+  }
+  if (/CERT|SELF_SIGNED/i.test(code)) {
+    return `模型服务 TLS 证书校验失败（${code}）。请检查证书链或代理证书配置。`;
+  }
+  if (cause?.message && cause.message !== err.message) {
+    return `无法连接 ${host}：${cause.message}`;
+  }
+  return `无法连接 ${host}：${err?.message || '未知网络错误'}`;
 }
 
 function pickLLM(override = {}) {
@@ -200,7 +236,7 @@ export async function chat(messages, opts = {}) {
     headers['anthropic-version'] = llm.apiVersion;
     body = {
       model: llm.model,
-      max_tokens: Math.max(64, Math.min(Number(opts.maxTokens) || llm.maxTokens, 16384)),
+      max_tokens: Math.max(64, Math.min(Number(opts.maxTokens) || llm.maxTokens, 1000000)),
       temperature: Number.isFinite(Number(opts.temperature)) ? Number(opts.temperature) : llm.temperature,
       messages: toAnthropicMessages(history),
     };
@@ -211,18 +247,23 @@ export async function chat(messages, opts = {}) {
     body = {
       model: llm.model,
       temperature: Number.isFinite(Number(opts.temperature)) ? Number(opts.temperature) : llm.temperature,
-      max_tokens: Math.max(64, Math.min(Number(opts.maxTokens) || llm.maxTokens, 16384)),
+      max_tokens: Math.max(64, Math.min(Number(opts.maxTokens) || llm.maxTokens, 1000000)),
       messages: toOpenAIMessages(history, opts.system),
     };
     if (tools.length) body.tools = openAITools(tools);
   }
 
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(Number(opts.timeout) || 60000),
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(Number(opts.timeout) || 60000),
+    });
+  } catch (err) {
+    throw new Error(describeFetchError(err, url));
+  }
   const text = await res.text();
   if (!res.ok) {
     throw new Error(`大模型返回 HTTP ${res.status}: ${text.slice(0, 300)}`);

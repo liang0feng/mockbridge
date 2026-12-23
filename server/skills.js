@@ -52,7 +52,12 @@ export function listSkills({ includeDisabled = true } = {}) {
 export function getSkillDetail(id) {
   const skill = find('skills', id);
   if (!skill) return null;
-  return { ...skill, activeVersionInfo: activeVersionOf(skill) };
+  const active = activeVersionOf(skill);
+  return {
+    ...skill,
+    activeContent: active ? active.content : '',
+    activeVersionInfo: active,
+  };
 }
 
 export function resolveSkill({ skillId, skillKey }) {

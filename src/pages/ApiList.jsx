@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { App as AntApp, Button, Dropdown, Input, Segmented, Table, Tooltip } from 'antd';
-import { CopyOutlined, DeleteOutlined, EditOutlined, MoreOutlined, SearchOutlined } from '@ant-design/icons';
+import { App as AntApp, Button, Dropdown, Input, Segmented, Tooltip } from 'antd';
+import { CopyOutlined, DeleteOutlined, EditOutlined, EyeOutlined, MoreOutlined, SearchOutlined } from '@ant-design/icons';
 import { api } from '../api.js';
 import { useApi } from '../hooks.js';
 import {
   AddButton,
+  DataTable,
   EmptyState,
   LoadingBlock,
   MethodBadge,
@@ -25,6 +26,7 @@ export default function ApiList() {
     const kw = keyword.trim().toLowerCase();
     return items.filter((item) => {
       if (type === 'Mock' && item.type !== 'mock') return false;
+      if (type === '脚本' && item.type !== 'script') return false;
       if (type === '连接器' && item.type !== 'connector') return false;
       if (!kw) return true;
       return (
@@ -100,6 +102,15 @@ export default function ApiList() {
               {record.connector || '未绑定'}
             </div>
           </div>
+        ) : record.type === 'script' ? (
+          <div>
+            <span className="chip signal">脚本</span>
+            <div className="cell-sub" style={{ marginTop: 5 }}>
+              {record.scriptMeta?.lines ?? 0} 行 · {(record.scriptMeta?.bytes ?? 0) >= 1024
+                ? `${Math.round((record.scriptMeta?.bytes || 0) / 1024)} KB`
+                : `${record.scriptMeta?.bytes ?? 0} B`}
+            </div>
+          </div>
         ) : (
           <div>
             <span className="chip signal">Mock</span>
@@ -156,6 +167,7 @@ export default function ApiList() {
           menu={{
             items: [
               { key: 'edit', icon: <EditOutlined />, label: '编辑' },
+              { key: 'detail', icon: <EyeOutlined />, label: '详情与示例' },
               { key: 'copy', icon: <CopyOutlined />, label: '复制一份' },
               { type: 'divider' },
               { key: 'delete', icon: <DeleteOutlined />, label: '删除', danger: true },
@@ -163,6 +175,7 @@ export default function ApiList() {
             onClick: ({ key, domEvent }) => {
               domEvent.stopPropagation();
               if (key === 'edit') navigate(`/apis/${record.id}`);
+              if (key === 'detail') navigate(`/apis/${record.id}/detail`);
               if (key === 'copy') duplicate(record);
               if (key === 'delete') removeApi(record);
             },
@@ -178,7 +191,7 @@ export default function ApiList() {
     <div className="page">
       <PageHeader
         title="API 管理"
-        description="Mock 数据与外部系统接口，都从这里对外提供访问。认证、响应包裹、MCP 工具定义按接口独立配置。"
+        description="Mock、在线脚本与外部连接器共用同一套 API 管理。按接口选择类型，并独立配置认证、响应与 MCP 工具定义。"
         actions={
           <AddButton onClick={() => navigate('/apis/new')}>新建接口</AddButton>
         }
@@ -190,13 +203,13 @@ export default function ApiList() {
             <div className="toolbar">
               <Input
                 allowClear
-                prefix={<SearchOutlined style={{ color: '#A6AEBB' }} />}
+                prefix={<SearchOutlined style={{ color: 'var(--ink-400)' }} />}
                 placeholder="搜索名称、路径或描述"
                 style={{ width: 280 }}
                 value={keyword}
                 onChange={(e) => setKeyword(e.target.value)}
               />
-              <Segmented value={type} onChange={setType} options={['全部', 'Mock', '连接器']} />
+              <Segmented value={type} onChange={setType} options={['全部', 'Mock', '脚本', '连接器']} />
             </div>
             <span className="faint small">{rows.length} 个接口</span>
           </div>
@@ -211,15 +224,14 @@ export default function ApiList() {
         ) : rows.length === 0 ? (
           <EmptyState
             title={list.data?.length ? '没有匹配的接口' : '还没有接口'}
-            desc={list.data?.length ? '换个关键词，或切换筛选条件。' : '新建一个 Mock 接口，几十秒就能对外提供访问。'}
+            desc={list.data?.length ? '换个关键词，或切换筛选条件。' : '新建 Mock、脚本或连接器接口，几十秒就能对外提供访问。'}
             action={<AddButton onClick={() => navigate('/apis/new')}>新建接口</AddButton>}
           />
         ) : (
-          <Table
+          <DataTable
             dataSource={rows}
             columns={columns}
             rowKey="id"
-            pagination={false}
             onRow={(record) => ({
               onClick: () => navigate(`/apis/${record.id}`),
               className: 'clickable-row',

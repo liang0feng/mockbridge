@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Button, Segmented, Table } from 'antd';
+import { Button, Segmented } from 'antd';
 import {
   ApiOutlined,
   CodeOutlined,
@@ -11,8 +11,10 @@ import {
 } from '@ant-design/icons';
 import { api } from '../api.js';
 import { useApi } from '../hooks.js';
+import { appPath, PUBLIC_BASE_URL } from '../base-path.js';
 import {
   CopyBlock,
+  DataTable,
   EmptyState,
   HttpStatus,
   LoadingBlock,
@@ -44,54 +46,54 @@ function Topology({ counts, baseUrl }) {
         <circle cx="554" cy="221" r="3" className="topo-dot" />
 
         <g>
-          <rect className="topo-node" x="16" y="62" width="150" height="58" rx="11" />
-          <text x="31" y="86" fontSize="13" fontWeight="600" fill="#101B2D">
+          <rect className="topo-node" x="16" y="62" width="150" height="58" rx="4" />
+          <text x="31" y="86" fontSize="13" fontWeight="600" fill="var(--ink-900)">
             Mock 数据
           </text>
-          <text x="31" y="105" fontSize="10" fill="#8A94A6" fontFamily="Consolas, monospace">
+          <text x="31" y="105" fontSize="12" fill="var(--ink-400)" fontFamily="Consolas, monospace">
             Excel 导入 / AI 生成
           </text>
         </g>
         <g>
-          <rect className="topo-node" x="16" y="192" width="150" height="58" rx="11" />
-          <text x="31" y="216" fontSize="13" fontWeight="600" fill="#101B2D">
+          <rect className="topo-node" x="16" y="192" width="150" height="58" rx="4" />
+          <text x="31" y="216" fontSize="13" fontWeight="600" fill="var(--ink-900)">
             外部系统
           </text>
-          <text x="31" y="235" fontSize="10" fill="#8A94A6" fontFamily="Consolas, monospace">
+          <text x="31" y="235" fontSize="12" fill="var(--ink-400)" fontFamily="Consolas, monospace">
             连接器 · token · 签名
           </text>
         </g>
 
-        <rect className="topo-hub" x="275" y="105" width="170" height="98" rx="14" />
-        <circle cx="423" cy="123" r="3.5" fill="#FFC53D" />
-        <text x="293" y="136" fontSize="15" fontWeight="600" fill="#FFFFFF">
+        <rect className="topo-hub" x="275" y="105" width="170" height="98" rx="6" />
+        <circle cx="423" cy="123" r="3.5" fill="var(--brand-primary)" />
+        <text x="293" y="136" fontSize="16" fontWeight="600" fill="var(--ink-900)">
           MockBridge
         </text>
-        <text x="293" y="157" fontSize="10.5" fill="#9FB0C6" fontFamily="Consolas, monospace">
+        <text x="293" y="157" fontSize="12" fill="var(--ink-500)" fontFamily="Consolas, monospace">
           {counts.apis} API · {counts.tools} 工具
         </text>
-        <text x="293" y="175" fontSize="10" fill="#7F90A6" fontFamily="Consolas, monospace">
+        <text x="293" y="175" fontSize="12" fill="var(--ink-400)" fontFamily="Consolas, monospace">
           认证 SPI · 脚本沙箱
         </text>
-        <text x="293" y="191" fontSize="10" fill="#7F90A6" fontFamily="Consolas, monospace">
+        <text x="293" y="191" fontSize="12" fill="var(--ink-400)" fontFamily="Consolas, monospace">
           /gw · /mcp
         </text>
 
         <g>
-          <rect className="topo-node" x="554" y="62" width="150" height="58" rx="11" />
-          <text x="569" y="86" fontSize="13" fontWeight="600" fill="#101B2D">
+          <rect className="topo-node" x="554" y="62" width="150" height="58" rx="4" />
+          <text x="569" y="86" fontSize="13" fontWeight="600" fill="var(--ink-900)">
             HTTP 调用
           </text>
-          <text x="569" y="105" fontSize="10" fill="#8A94A6" fontFamily="Consolas, monospace">
+          <text x="569" y="105" fontSize="12" fill="var(--ink-400)" fontFamily="Consolas, monospace">
             /gw/*
           </text>
         </g>
         <g>
-          <rect className="topo-node" x="554" y="192" width="150" height="58" rx="11" />
-          <text x="569" y="216" fontSize="13" fontWeight="600" fill="#101B2D">
+          <rect className="topo-node" x="554" y="192" width="150" height="58" rx="4" />
+          <text x="569" y="216" fontSize="13" fontWeight="600" fill="var(--ink-900)">
             AI Agent
           </text>
-          <text x="569" y="235" fontSize="10" fill="#8A94A6" fontFamily="Consolas, monospace">
+          <text x="569" y="235" fontSize="12" fill="var(--ink-400)" fontFamily="Consolas, monospace">
             /mcp/*
           </text>
         </g>
@@ -137,7 +139,7 @@ export default function Overview() {
 
   const data = stats.data;
   const counts = data.counts;
-  const baseUrl = meta.data?.directBaseUrl || 'http://localhost:8790';
+  const baseUrl = meta.data?.directBaseUrl || PUBLIC_BASE_URL;
 
   const snippets = {
     HTTP: {
@@ -223,7 +225,7 @@ export default function Overview() {
           </div>
           <div className="hero-note">
             <span className="pulse-dot" />
-            示例数据已就绪 · 端口 {meta.data?.port || 8790} · 脚本沙箱在线
+            示例数据已就绪 · 端口 {meta.data?.port || 28790} · 脚本沙箱在线
           </div>
         </div>
         <Topology counts={{ apis: counts.apis, tools: counts.tools }} baseUrl={baseUrl} />
@@ -253,7 +255,7 @@ export default function Overview() {
           </div>
           <CopyBlock code={snippets[tab].code} label={snippets[tab].label} />
           <div style={{ marginTop: 14, display: 'flex', gap: 18, flexWrap: 'wrap' }}>
-            <a className="link-arrow" href="/p/quick-start" target="_blank" rel="noreferrer">
+            <a className="link-arrow" href={appPath('/p/quick-start')} target="_blank" rel="noreferrer">
               查看完整快速开始
             </a>
             <a className="link-arrow" href="/studio">
@@ -272,11 +274,10 @@ export default function Overview() {
           flush
         >
           {logs.length ? (
-            <Table
+            <DataTable
               dataSource={logs}
               columns={columns}
               rowKey="id"
-              pagination={false}
               size="middle"
               showHeader={false}
             />
@@ -292,7 +293,7 @@ export default function Overview() {
       <div className="cap-grid">
         <div className="resource-card" onClick={() => navigate('/auth')} role="button" tabIndex={0}>
           <div className="resource-card-head">
-            <SafetyCertificateOutlined style={{ fontSize: 18, color: '#B88600' }} />
+            <SafetyCertificateOutlined style={{ fontSize: 18, color: 'var(--warn)' }} />
             <span className="chip mono">SPI</span>
           </div>
           <div className="resource-name" style={{ marginTop: 12 }}>
@@ -306,7 +307,7 @@ export default function Overview() {
 
         <div className="resource-card" onClick={() => navigate('/connectors')} role="button" tabIndex={0}>
           <div className="resource-card-head">
-            <DeploymentUnitOutlined style={{ fontSize: 18, color: '#2F5BFF' }} />
+            <DeploymentUnitOutlined style={{ fontSize: 18, color: 'var(--brand-primary)' }} />
             <span className="chip mono">HTTP</span>
           </div>
           <div className="resource-name" style={{ marginTop: 12 }}>
@@ -320,7 +321,7 @@ export default function Overview() {
 
         <div className="resource-card" onClick={() => navigate('/servers')} role="button" tabIndex={0}>
           <div className="resource-card-head">
-            <ThunderboltOutlined style={{ fontSize: 18, color: '#0F8A6E' }} />
+            <ThunderboltOutlined style={{ fontSize: 18, color: 'var(--ok)' }} />
             <span className="chip mono">MCP</span>
           </div>
           <div className="resource-name" style={{ marginTop: 12 }}>
@@ -334,7 +335,7 @@ export default function Overview() {
 
         <div className="resource-card" onClick={() => navigate('/platform')} role="button" tabIndex={0}>
           <div className="resource-card-head">
-            <CodeOutlined style={{ fontSize: 18, color: '#B88600' }} />
+            <CodeOutlined style={{ fontSize: 18, color: 'var(--warn)' }} />
             <span className="chip mono">v1</span>
           </div>
           <div className="resource-name" style={{ marginTop: 12 }}>

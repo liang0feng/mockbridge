@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Button, Segmented, Table, Tabs } from 'antd';
+import { Button, Segmented, Tabs } from 'antd';
 import {
   ApiOutlined,
   CodeOutlined,
@@ -10,9 +10,11 @@ import {
 } from '@ant-design/icons';
 import { api, pretty } from '../api.js';
 import { useApi } from '../hooks.js';
+import { appPath } from '../base-path.js';
 import {
   CopyBlock,
   CopyButton,
+  DataTable,
   EmptyState,
   JsonPreview,
   LoadingBlock,
@@ -73,9 +75,11 @@ export default function Platform() {
 请依次调用：
 1. platform_get_spec 读取对象规范
 2. platform_create_api 创建 /invoices：生成 8 条发票数据（invoiceNo, customer, amount, status, issuedAt）
-3. platform_test_api 验证返回
-4. platform_create_mcp_server：name=财务 MCP，slug=finance，绑定上一步的 API
-5. platform_create_doc（publish=true）生成一篇接入文档`;
+3. platform_create_api 创建 /health-check：type=script，用 http.request 调用外部 API
+4. platform_test_api 验证两个接口
+5. platform_get_connector / platform_update_connector 查看并修改连接器脚本
+6. platform_create_mcp_server：name=财务 MCP，slug=finance，绑定上一步的 API
+7. platform_create_doc（publish=true）生成一篇接入文档`;
 
   const snippets = {
     'AI 提示词': { label: 'prompt.txt', code: aiPrompt },
@@ -131,14 +135,14 @@ export default function Platform() {
     <div className="page">
       <PageHeader
         title="开放能力"
-        description="平台自身也按同一套对象规范开放。UI、HTTP API 与 MCP 工具共用一份定义，AI 可以直接读取规范并生成 API 或 MCP。"
+        description="平台自身也按同一套对象规范开放。UI、HTTP API 与 MCP 工具共用一份定义，AI 可以直接读取、创建和修改 Mock、脚本 API、连接器、认证 SPI 与 MCP。"
         actions={
           <>
             <span className="chip signal">
               <span className="status-dot ok" />
               API {spec.platformApiVersion}
             </span>
-            <Button href="/p/platform-api" target="_blank" rel="noreferrer">
+            <Button href={appPath('/p/platform-api')} target="_blank" rel="noreferrer">
               规范文档
             </Button>
           </>
@@ -194,22 +198,20 @@ export default function Platform() {
 
       <div className="grid-2" style={{ marginBottom: 20 }}>
         <Panel title="平台 API 清单" sub={`${spec.endpoints.length} 个端点`} flush>
-          <Table
+          <DataTable
             dataSource={spec.endpoints}
             columns={endpointColumns}
             rowKey={(row) => `${row.method}-${row.path}`}
-            pagination={false}
             size="small"
             scroll={{ y: 460 }}
           />
         </Panel>
 
         <Panel title="平台 MCP 工具" sub={`${spec.mcp.tools.length} 个`} flush>
-          <Table
+          <DataTable
             dataSource={spec.mcp.tools}
             columns={toolColumns}
             rowKey="name"
-            pagination={false}
             size="small"
             scroll={{ y: 330 }}
           />

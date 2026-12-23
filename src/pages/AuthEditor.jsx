@@ -24,12 +24,14 @@ import { useApi } from '../hooks.js';
 import {
   CopyButton,
   EmptyState,
+  FormGrid,
   LoadingBlock,
   PageHeader,
   Panel,
   ResultConsole,
 } from '../components/index.jsx';
 import JsonEditor from '../components/JsonEditor.jsx';
+import ScriptReferencePanel from '../modules/script/ScriptReferencePanel.jsx';
 
 const FALLBACK_AUTH = `async function authenticate(ctx) {
   const token = ctx.headers['x-demo-token'] || ctx.query.token;
@@ -265,14 +267,13 @@ export default function AuthEditor() {
       <Form form={form} layout="vertical" requiredMark={false} initialValues={{ type: initialType, enabled: true }}>
         <div className="panel" style={{ marginBottom: 20 }}>
           <div className="panel-body">
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 200px 120px', gap: 16 }}>
-              <Form.Item name="name" label="插件名称" rules={[{ required: true, message: '请输入名称' }]} style={{ marginBottom: 8 }}>
+            <FormGrid columns={3}>
+              <Form.Item name="name" label="插件名称" rules={[{ required: true, message: '请输入名称' }]}>
                 <Input placeholder="例如：API Key 白名单" maxLength={60} />
               </Form.Item>
               <Form.Item
                 name="type"
                 label="适用场景"
-                style={{ marginBottom: 8 }}
                 extra={!isNew && <span className="hint">已创建的插件不建议切换场景</span>}
               >
                 <Radio.Group optionType="button" buttonStyle="solid" disabled={!isNew}>
@@ -280,10 +281,10 @@ export default function AuthEditor() {
                   <Radio.Button value="mcp">MCP</Radio.Button>
                 </Radio.Group>
               </Form.Item>
-              <Form.Item name="enabled" label="状态" valuePropName="checked" style={{ marginBottom: 8 }}>
+              <Form.Item name="enabled" label="状态" valuePropName="checked">
                 <Switch checkedChildren="启用" unCheckedChildren="停用" />
               </Form.Item>
-            </div>
+            </FormGrid>
             <Form.Item name="description" label="描述" style={{ marginBottom: 0 }}>
               <Input placeholder="校验什么凭据？适用于哪些接口？" maxLength={200} />
             </Form.Item>
@@ -374,6 +375,7 @@ export default function AuthEditor() {
           </Panel>
 
           <ResultConsole result={result} error={testError} loading={testing} title="认证结果" />
+          <ScriptReferencePanel kind="auth" />
         </div>
       </div>
 

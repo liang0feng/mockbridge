@@ -13,12 +13,14 @@ import { api, pretty } from '../api.js';
 import { useApi } from '../hooks.js';
 import {
   EmptyState,
+  FormGrid,
   LoadingBlock,
   PageHeader,
   Panel,
   ResultConsole,
 } from '../components/index.jsx';
 import JsonEditor from '../components/JsonEditor.jsx';
+import ScriptReferencePanel from '../modules/script/ScriptReferencePanel.jsx';
 
 const FALLBACK_TEMPLATE = `// 连接器脚本：实现 buildRequest(ctx) 即可接入任意 HTTP 接口
 // 可选：fetchToken(ctx) -> { token, ttl }；parseResponse(ctx, res) -> 任意结果
@@ -238,14 +240,14 @@ export default function ConnectorEditor() {
       <Form form={form} layout="vertical" requiredMark={false} initialValues={{ enabled: true }}>
         <div className="panel" style={{ marginBottom: 20 }}>
           <div className="panel-body">
-            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 120px', gap: 16 }}>
-              <Form.Item name="name" label="连接器名称" rules={[{ required: true, message: '请输入名称' }]} style={{ marginBottom: 8 }}>
+            <FormGrid columns={3}>
+              <Form.Item name="name" className="form-span-2" label="连接器名称" rules={[{ required: true, message: '请输入名称' }]}>
                 <Input placeholder="例如：CRM 客户查询" maxLength={60} />
               </Form.Item>
-              <Form.Item name="enabled" label="状态" valuePropName="checked" style={{ marginBottom: 8 }}>
+              <Form.Item name="enabled" label="状态" valuePropName="checked">
                 <Switch checkedChildren="启用" unCheckedChildren="停用" />
               </Form.Item>
-            </div>
+            </FormGrid>
             <Form.Item name="description" label="描述" style={{ marginBottom: 0 }}>
               <Input placeholder="调用哪个系统？负责哪些认证与字段转换？" maxLength={200} />
             </Form.Item>
@@ -301,6 +303,7 @@ export default function ConnectorEditor() {
           </Panel>
 
           <ResultConsole result={testResult} error={testError} loading={testing} title="连接器输出" />
+          <ScriptReferencePanel kind="connector" />
         </div>
       </div>
 

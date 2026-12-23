@@ -1,12 +1,12 @@
 /**
  * MCP 连通性检查脚本：
  *   node scripts/mcp-check.js [url] [token]
- * 默认连接 http://127.0.0.1:8790/mcp/user-center（Bearer mcp-demo-token）
+ * 默认连接 http://127.0.0.1:28790/mcp/user-center（Bearer mcp-demo-token）
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-const url = new URL(process.argv[2] || 'http://127.0.0.1:8790/mcp/user-center');
+const url = new URL(process.argv[2] || 'http://127.0.0.1:28790/mcp/user-center');
 const token = process.argv[3] || 'mcp-demo-token';
 
 const transport = new StreamableHTTPClientTransport(url, {

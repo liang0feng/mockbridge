@@ -1,5 +1,6 @@
 import vm from 'node:vm';
 import crypto from 'node:crypto';
+import { recordScriptLog } from './platform/logging/index.js';
 
 export class ScriptError extends Error {
   constructor(message, detail) {
@@ -98,7 +99,7 @@ function buildCryptoHelper() {
   };
 }
 
-const PLATFORM_BASE = `http://127.0.0.1:${process.env.MOCKBRIDGE_PORT || 8790}`;
+const PLATFORM_BASE = `http://127.0.0.1:${process.env.MOCKBRIDGE_PORT || 28790}`;
 
 function buildHttp(logs) {
   return {
@@ -157,15 +158,24 @@ export function loadScript(code, { filename = 'plugin.js', timeout = 3000 } = {}
   if (!code || !String(code).trim()) throw new ScriptError('脚本内容为空');
 
   const logs = [];
-  const pushLog = (...args) => logs.push(args.map(formatArg).join(' '));
+  const pushAt = (level, args) => {
+    const line = args.map(formatArg).join(' ');
+    logs.push(line);
+    recordScriptLog(level, line, args.length > 1 ? args : undefined);
+  };
+  const pushLog = (...args) => pushAt('info', args);
+  pushLog.debug = (...args) => pushAt('debug', args);
+  pushLog.info = (...args) => pushAt('info', args);
+  pushLog.warn = (...args) => pushAt('warn', args);
+  pushLog.error = (...args) => pushAt('error', args);
   const sandbox = {
     log: pushLog,
     console: {
       log: pushLog,
-      info: pushLog,
-      warn: pushLog,
-      error: pushLog,
-      debug: pushLog,
+      info: (...args) => pushAt('info', args),
+      warn: (...args) => pushAt('warn', args),
+      error: (...args) => pushAt('error', args),
+      debug: (...args) => pushAt('debug', args),
     },
     http: buildHttp(logs),
     utils: buildUtils(),

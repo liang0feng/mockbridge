@@ -2,7 +2,7 @@ import express from 'express';
 import { all, find, addLog } from './store.js';
 import { runAuth } from './auth.js';
 import { executeApi, matchApi } from './executor.js';
-import { compact, safeHeaders } from './logging.js';
+import { compact, safeHeaders } from './platform/logging/index.js';
 
 export const gatewayRouter = express.Router();
 
@@ -91,12 +91,19 @@ async function handle(req, res) {
       method,
       path: api.path,
       requestPath: reqPath,
+    }, {
+      traceId,
+      entry: 'gateway',
+      req,
     });
 
     res.setHeader('x-mockbridge-api', api.id);
     res.setHeader('x-mockbridge-ms', String(result.ms ?? Date.now() - started));
     if (auth.identity && auth.identity.subject) {
       res.setHeader('x-auth-subject', String(auth.identity.subject));
+    }
+    for (const [key, value] of Object.entries(result.headers || {})) {
+      if (value !== undefined && value !== null) res.setHeader(key, String(value));
     }
 
     addLog({
@@ -120,7 +127,14 @@ async function handle(req, res) {
       note: result.status >= 400 ? '接口返回错误状态' : null,
     });
 
-    res.status(result.status || 200).json(result.body);
+    if (typeof result.body === 'string' && !res.getHeader('content-type')) {
+      res.type('text/plain');
+    }
+    if (typeof result.body === 'string') {
+      res.status(result.status || 200).send(result.body);
+    } else {
+      res.status(result.status || 200).json(result.body);
+    }
   } catch (err) {
     const payload = { code: 500, message: '执行异常: ' + err.message };
     addLog({

@@ -6,7 +6,7 @@ import { resolvePlatformToken } from './resolve-token.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-const url = new URL(process.argv[2] || 'http://127.0.0.1:8790/mcp/platform');
+const url = new URL(process.argv[2] || 'http://127.0.0.1:28790/mcp/platform');
 const token = await resolvePlatformToken(process.argv[3]);
 const transport = new StreamableHTTPClientTransport(url, {
   requestInit: { headers: { Authorization: 'Bearer ' + token } },

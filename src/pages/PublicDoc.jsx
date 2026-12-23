@@ -4,16 +4,8 @@ import { Button, Spin } from 'antd';
 import { api, formatTime } from '../api.js';
 import { useApi } from '../hooks.js';
 import { MarkdownPreview } from '../components/Markdown.jsx';
-
-function Mark() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M5 18V7M19 18V7M5 10.5c3.5-3.5 10.5-3.5 14 0" stroke="#FFC53D" strokeWidth="1.9" strokeLinecap="round" />
-      <circle cx="5" cy="18" r="2" fill="#FFC53D" />
-      <circle cx="19" cy="18" r="2" fill="#FFC53D" />
-    </svg>
-  );
-}
+import { BrandMark, ThemeToggle } from '../components/index.jsx';
+import DocPreview from '../modules/document/DocPreview.jsx';
 
 function Shell({ children, docs = [], activeSlug }) {
   const meta = useApi(() => api.get('/public/meta'), []);
@@ -22,12 +14,13 @@ function Shell({ children, docs = [], activeSlug }) {
       <header className="doc-topbar">
         <Link to="/" className="doc-brand">
           <span className="mark">
-            <Mark />
+            <BrandMark size={15} />
           </span>
           {meta.data?.siteName || 'MockBridge'}
         </Link>
         <span className="faint small">文档中心</span>
         <div style={{ flex: 1 }} />
+        <ThemeToggle />
         <Button size="small" href="/" type="text">
           返回管理台
         </Button>
@@ -127,7 +120,17 @@ export default function PublicDoc() {
             <span>{data.siteName || 'MockBridge'}</span>
           </div>
         </div>
-        <MarkdownPreview content={data.content} />
+        {data.editMode === 'preview-only' ? (
+          data.allowPublicPreview ? (
+            <DocPreview doc={data} height={760} />
+          ) : (
+            <div className="callout">该复杂格式文档未开启公开预览，请联系文档维护人员。</div>
+          )
+        ) : data.format === 'md' ? (
+          <MarkdownPreview content={data.content} />
+        ) : (
+          <pre className="json-preview" style={{ whiteSpace: 'pre-wrap' }}>{data.content}</pre>
+        )}
       </article>
     </Shell>
   );

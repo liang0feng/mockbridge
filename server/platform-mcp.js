@@ -7,16 +7,23 @@ import {
 import { find, all, addLog } from './store.js';
 import { runAuth } from './auth.js';
 import { buildPlatformSpec, PLATFORM_MCP_TOOLS } from './platform-spec.js';
-import { logCall } from './logging.js';
+import { getTraceId, logCall } from './platform/logging/index.js';
+import { publicBaseUrl } from './base-path.js';
+import { INTERNAL_AUTH_HEADER, INTERNAL_AUTH_TOKEN } from './internal-auth.js';
 
-const PORT = process.env.MOCKBRIDGE_PORT || 8790;
-const PUBLIC_BASE = `http://localhost:${PORT}`;
-const API_BASE = `${PUBLIC_BASE}/platform/v1`;
+const PORT = process.env.MOCKBRIDGE_PORT || 28790;
+const PUBLIC_BASE = publicBaseUrl();
+const API_BASE = `http://127.0.0.1:${PORT}/platform/v1`;
 
 async function papi(path, { method = 'GET', body } = {}) {
+  const traceId = getTraceId();
   const res = await fetch(API_BASE + path, {
     method,
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      [INTERNAL_AUTH_HEADER]: INTERNAL_AUTH_TOKEN,
+      ...(traceId ? { 'x-trace-id': traceId } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -39,22 +46,34 @@ function apiPayloadFromExisting(existing, args) {
     if (args.mockData !== undefined) mock.dataset = args.mockData;
     if (args.wrapper !== undefined) mock.wrapper = args.wrapper;
   }
+  const script = existing.script
+    ? { ...existing.script, config: { ...(existing.script.config || {}) } }
+    : { code: '', config: {}, wrapper: 'raw', timeoutMs: 8000 };
+  if (args.scriptCode !== undefined) script.code = args.scriptCode;
+  if (args.scriptConfig !== undefined) script.config = args.scriptConfig;
+  if (args.scriptWrapper !== undefined) script.wrapper = args.scriptWrapper;
+  if (args.scriptTimeoutMs !== undefined) script.timeoutMs = args.scriptTimeoutMs;
+  const type = ['mock', 'connector', 'script'].includes(args.type) ? args.type : existing.type;
   return {
     name: args.name !== undefined ? args.name : existing.name,
     description: args.description !== undefined ? args.description : existing.description,
     method: args.method !== undefined ? String(args.method).toUpperCase() : existing.method,
     path: args.path !== undefined ? args.path : existing.path,
-    type: existing.type,
+    type,
     tags: args.tags !== undefined ? args.tags : existing.tags,
     enabled: args.enabled !== undefined ? args.enabled : existing.enabled,
     authPluginId: args.authPluginId !== undefined ? args.authPluginId : existing.authPluginId,
     authConfig: args.authConfig !== undefined ? args.authConfig : existing.authConfig,
     toolName: args.toolName !== undefined ? args.toolName : existing.toolName,
     toolDescription: args.toolDescription !== undefined ? args.toolDescription : existing.toolDescription,
-    mcpInputSchema: existing.mcpInputSchema || null,
-    mock: existing.type === 'mock' ? mock : null,
-    connectorId: existing.connectorId || null,
-    connectorConfig: existing.connectorConfig || {},
+    mcpInputSchema:
+      args.mcpInputSchema !== undefined ? args.mcpInputSchema : existing.mcpInputSchema || null,
+    mock: type === 'mock' ? mock : null,
+    script: type === 'script' ? script : null,
+    connectorId:
+      args.connectorId !== undefined ? args.connectorId : existing.connectorId || null,
+    connectorConfig:
+      args.connectorConfig !== undefined ? args.connectorConfig : existing.connectorConfig || {},
   };
 }
 
@@ -73,12 +92,16 @@ const handlers = {
 
   async platform_create_api(args) {
     const isConnector = args.type === 'connector';
+    const isScript = args.type === 'script';
     if (isConnector && !args.connectorId) {
       throw new Error('type=connector 时必须提供 connectorId');
     }
+    if (isScript && !String(args.scriptCode || '').trim()) {
+      throw new Error('type=script 时必须提供 scriptCode');
+    }
     let dataset = Array.isArray(args.mockData) ? args.mockData : [];
     let generated = 0;
-    if (!isConnector && !dataset.length && args.prompt) {
+    if (!isConnector && !isScript && !dataset.length && args.prompt) {
       const result = await papi('/ai/mock', {
         method: 'POST',
         body: { prompt: args.prompt, count: args.count },
@@ -91,7 +114,7 @@ const handlers = {
       description: args.description || '',
       method: String(args.method || 'GET').toUpperCase(),
       path: args.path,
-      type: isConnector ? 'connector' : 'mock',
+      type: isConnector ? 'connector' : isScript ? 'script' : 'mock',
       tags: Array.isArray(args.tags) ? args.tags : [],
       enabled: true,
       authPluginId: args.authPluginId || null,
@@ -101,7 +124,7 @@ const handlers = {
       toolName: args.toolName || '',
       toolDescription: args.toolDescription || '',
       mcpInputSchema: null,
-      mock: isConnector
+      mock: isConnector || isScript
         ? null
         : {
             dataset,
@@ -110,6 +133,14 @@ const handlers = {
             pagination: true,
             idField: 'id',
           },
+      script: isScript
+        ? {
+            code: args.scriptCode,
+            config: args.scriptConfig || {},
+            wrapper: args.scriptWrapper === 'standard' ? 'standard' : 'raw',
+            timeoutMs: Math.max(500, Math.min(Number(args.scriptTimeoutMs) || 8000, 30000)),
+          }
+        : null,
     };
     const created = await papi('/apis', { method: 'POST', body: payload });
     return {
@@ -148,6 +179,7 @@ const handlers = {
       slug: args.slug || '',
       description: args.description || '',
       apiIds: Array.isArray(args.apiIds) ? args.apiIds : [],
+      platformEndpointIds: Array.isArray(args.platformEndpointIds) ? args.platformEndpointIds : [],
       authPluginId: args.authPluginId || null,
       authConfig: args.authConfig || {},
       enabled: true,
@@ -175,6 +207,10 @@ const handlers = {
       slug: existing.slug,
       description: args.description !== undefined ? args.description : existing.description,
       apiIds: args.apiIds !== undefined ? args.apiIds : existing.apiIds,
+      platformEndpointIds:
+        args.platformEndpointIds !== undefined
+          ? args.platformEndpointIds
+          : existing.platformEndpointIds,
       authPluginId: args.authPluginId !== undefined ? args.authPluginId : existing.authPluginId,
       authConfig: args.authConfig !== undefined ? args.authConfig : existing.authConfig,
       enabled: args.enabled !== undefined ? args.enabled : existing.enabled,
@@ -184,6 +220,10 @@ const handlers = {
 
   async platform_get_mcp_server(args) {
     return papi(`/mcp-servers/${encodeURIComponent(args.id)}`);
+  },
+
+  async platform_delete_mcp_server(args) {
+    return papi(`/mcp-servers/${encodeURIComponent(args.id)}`, { method: 'DELETE' });
   },
 
   async platform_list_connectors() {
@@ -203,6 +243,28 @@ const handlers = {
     });
   },
 
+  async platform_get_connector(args) {
+    return papi(`/connectors/${encodeURIComponent(args.id)}`);
+  },
+
+  async platform_update_connector(args) {
+    const existing = await papi(`/connectors/${encodeURIComponent(args.id)}`);
+    return papi(`/connectors/${encodeURIComponent(args.id)}`, {
+      method: 'PUT',
+      body: {
+        name: args.name !== undefined ? args.name : existing.name,
+        description: args.description !== undefined ? args.description : existing.description,
+        code: args.code !== undefined ? args.code : existing.code,
+        config: args.config !== undefined ? args.config : existing.config,
+        enabled: args.enabled !== undefined ? args.enabled : existing.enabled,
+      },
+    });
+  },
+
+  async platform_delete_connector(args) {
+    return papi(`/connectors/${encodeURIComponent(args.id)}`, { method: 'DELETE' });
+  },
+
   async platform_list_auth_plugins(args) {
     return papi('/auth-plugins' + (args.type ? `?type=${encodeURIComponent(args.type)}` : ''));
   },
@@ -219,6 +281,30 @@ const handlers = {
         enabled: true,
       },
     });
+  },
+
+  async platform_get_auth_plugin(args) {
+    return papi(`/auth-plugins/${encodeURIComponent(args.id)}`);
+  },
+
+  async platform_update_auth_plugin(args) {
+    const existing = await papi(`/auth-plugins/${encodeURIComponent(args.id)}`);
+    return papi(`/auth-plugins/${encodeURIComponent(args.id)}`, {
+      method: 'PUT',
+      body: {
+        name: args.name !== undefined ? args.name : existing.name,
+        type: args.type !== undefined ? args.type : existing.type,
+        description: args.description !== undefined ? args.description : existing.description,
+        code: args.code !== undefined ? args.code : existing.code,
+        defaultConfig:
+          args.defaultConfig !== undefined ? args.defaultConfig : existing.defaultConfig,
+        enabled: args.enabled !== undefined ? args.enabled : existing.enabled,
+      },
+    });
+  },
+
+  async platform_delete_auth_plugin(args) {
+    return papi(`/auth-plugins/${encodeURIComponent(args.id)}`, { method: 'DELETE' });
   },
 
   async platform_list_docs() {
@@ -344,7 +430,7 @@ function createPlatformServer(auth, traceId = null) {
     {
       capabilities: { tools: {} },
       instructions:
-        'MockBridge 平台能力 MCP。可直接创建/更新 API、MCP Server、连接器、认证插件与文档。先调用 platform_get_spec 了解对象规范。',
+        'MockBridge 平台能力 MCP。可直接查询、创建和更新 API、脚本 API、连接器、认证 SPI、MCP Server 与文档。先调用 platform_get_spec 了解对象规范。',
     }
   );
 

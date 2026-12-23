@@ -12,13 +12,13 @@ import {
   Radio,
   Select,
   Switch,
-  Table,
   Tabs,
   Upload,
 } from 'antd';
 import {
   DeleteOutlined,
   DownOutlined,
+  EyeOutlined,
   FileExcelOutlined,
   FormatPainterOutlined,
   MoreOutlined,
@@ -30,9 +30,12 @@ import {
 import * as XLSX from 'xlsx';
 import { api, METHOD_OPTIONS, pretty } from '../api.js';
 import { useApi } from '../hooks.js';
+import { PUBLIC_BASE_URL } from '../base-path.js';
 import {
   CopyButton,
+  DataTable,
   EmptyState,
+  FormGrid,
   JsonPreview,
   LoadingBlock,
   MethodBadge,
@@ -41,6 +44,7 @@ import {
   ResultConsole,
 } from '../components/index.jsx';
 import JsonEditor from '../components/JsonEditor.jsx';
+import ScriptReferencePanel from '../modules/script/ScriptReferencePanel.jsx';
 
 function parseJsonText(text, label) {
   if (text === undefined || text === null || String(text).trim() === '') return {};
@@ -52,6 +56,22 @@ function parseJsonText(text, label) {
 }
 
 const STARTER = [{ id: 1, name: '示例数据', status: 'active', createdAt: '2026-11-23 10:00:00' }];
+const SCRIPT_STARTER = `// 脚本 API：实现 handle(ctx)
+// 返回任意 JSON；也可以返回 { status, body, headers }
+
+async function handle(ctx) {
+  const keyword = ctx.request.query.keyword || '';
+  const rows = [
+    { id: 1, name: '示例记录 A', status: 'active' },
+    { id: 2, name: '示例记录 B', status: 'active' }
+  ];
+  log('keyword:', keyword);
+  return {
+    keyword,
+    count: rows.length,
+    items: rows.filter((row) => !keyword || row.name.includes(keyword))
+  };
+}`;
 
 export default function ApiEditor() {
   const { id } = useParams();
@@ -64,9 +84,12 @@ export default function ApiEditor() {
   const connectors = useApi(() => api.get('/platform/v1/connectors'), []);
   const authPlugins = useApi(() => api.get('/platform/v1/auth-plugins?type=api'), []);
   const meta = useApi(() => api.get('/platform/v1/meta'), []);
+  const templates = useApi(() => api.get('/platform/v1/scripts/templates'), []);
 
   const [tab, setTab] = useState('basic');
   const [datasetText, setDatasetText] = useState(pretty(STARTER));
+  const [scriptCode, setScriptCode] = useState(SCRIPT_STARTER);
+  const [scriptConfigText, setScriptConfigText] = useState('{}');
   const [authConfigText, setAuthConfigText] = useState('{}');
   const [connectorConfigText, setConnectorConfigText] = useState('{}');
   const [mcpSchemaText, setMcpSchemaText] = useState('');
@@ -89,6 +112,7 @@ export default function ApiEditor() {
   const [debugResult, setDebugResult] = useState(null);
   const [debugError, setDebugError] = useState(null);
   const [debugLoading, setDebugLoading] = useState(false);
+  const [exampleName, setExampleName] = useState('默认测试用例');
 
   const type = Form.useWatch('type', form) || 'mock';
   const name = Form.useWatch('name', form);
@@ -110,6 +134,8 @@ export default function ApiEditor() {
       pagination: true,
       idField: 'id',
       errorRate: 0,
+      scriptWrapper: 'raw',
+      scriptTimeoutMs: 8000,
       authPluginId: null,
       toolName: '',
       toolDescription: '',
@@ -138,9 +164,13 @@ export default function ApiEditor() {
       pagination: data.mock?.pagination !== false,
       idField: data.mock?.idField || 'id',
       errorRate: data.mock?.errorRate || 0,
+      scriptWrapper: data.script?.wrapper || 'raw',
+      scriptTimeoutMs: data.script?.timeoutMs || 8000,
       connectorId: data.connectorId || undefined,
     });
     setDatasetText(pretty(data.mock?.dataset || []));
+    setScriptCode(data.script?.code || SCRIPT_STARTER);
+    setScriptConfigText(pretty(data.script?.config || {}));
     setAuthConfigText(pretty(data.authConfig || {}));
     setConnectorConfigText(pretty(data.connectorConfig || {}));
     setMcpSchemaText(data.mcpInputSchema ? pretty(data.mcpInputSchema) : '');
@@ -151,6 +181,11 @@ export default function ApiEditor() {
     setDebugHeaders(firstKey ? pretty({ 'x-api-key': firstKey }) : '{}');
     setDebugBody(data.method === 'GET' ? '' : '{}');
   }, [apiState.data, form]);
+
+  useEffect(() => {
+    if (!isNew || !templates.data?.scriptApi) return;
+    setScriptCode((current) => (current === SCRIPT_STARTER ? templates.data.scriptApi : current));
+  }, [isNew, templates.data]);
 
   const dataset = useMemo(() => {
     try {
@@ -241,6 +276,10 @@ export default function ApiEditor() {
           throw new Error('数据集每一行都必须是 JSON 对象');
         }
       }
+      if (values.type === 'script' && !/(?:async\s+)?function\s+handle|(?:const|let|var)\s+handle\s*=/.test(scriptCode)) {
+        setTab('data');
+        throw new Error('脚本 API 必须实现 handle(ctx) 函数');
+      }
 
       const payload = {
         name: values.name,
@@ -276,6 +315,15 @@ export default function ApiEditor() {
                 pagination: values.pagination !== false,
                 idField: values.idField || 'id',
                 errorRate: values.errorRate || 0,
+              }
+            : null,
+        script:
+          values.type === 'script'
+            ? {
+                code: scriptCode,
+                config: parseJsonText(scriptConfigText, '脚本配置'),
+                wrapper: values.scriptWrapper === 'standard' ? 'standard' : 'raw',
+                timeoutMs: values.scriptTimeoutMs || 8000,
               }
             : null,
       };
@@ -338,6 +386,33 @@ export default function ApiEditor() {
     }
   };
 
+  const saveDebugExample = async () => {
+    if (!debugResult) return;
+    try {
+      await api.post(`/platform/v1/apis/${id}/examples`, {
+        name: exampleName.trim() || '测试用例',
+        isDefault: true,
+        request: {
+          query: parseJsonText(debugQuery, '查询参数'),
+          headers: parseJsonText(debugHeaders, '请求头'),
+          body:
+            ['GET', 'HEAD'].includes(String(method).toUpperCase()) || !debugBody.trim()
+              ? undefined
+              : parseJsonText(debugBody, '请求体'),
+        },
+        response: {
+          status: debugResult.status,
+          headers: debugResult.headers || {},
+          body: debugResult.body,
+          duration: debugResult.ms,
+        },
+      });
+      message.success('测试用例已保存');
+    } catch (err) {
+      message.error(err.message);
+    }
+  };
+
   if (!isNew && apiState.loading) {
     return (
       <div className="page">
@@ -355,7 +430,7 @@ export default function ApiEditor() {
     );
   }
 
-  const baseUrl = meta.data?.directBaseUrl || 'http://localhost:8790';
+  const baseUrl = meta.data?.directBaseUrl || PUBLIC_BASE_URL;
   const currentPath = form.getFieldValue('path') || '';
   const apiDisabled = apiState.data?.enabled === false;
 
@@ -368,6 +443,11 @@ export default function ApiEditor() {
         description={isNew ? '先定义路径与数据源，保存后再调试与开放给 MCP。' : '修改后点击保存生效；调试台会使用已保存的配置。'}
         actions={
           <>
+            {!isNew && (
+              <Button icon={<EyeOutlined />} onClick={() => navigate(`/apis/${id}/detail`)}>
+                详情
+              </Button>
+            )}
             {!isNew && (
               <span className="chip">
                 <span className={`status-dot ${apiDisabled ? 'warn' : 'ok'}`} />
@@ -404,20 +484,30 @@ export default function ApiEditor() {
               children: (
                 <div className="tab-body">
                   <Panel title="接口定义" sub="对外访问地址由 /gw + 路径组成">
-                    <Form.Item name="name" label="接口名称" rules={[{ required: true, message: '请输入接口名称' }]}>
-                      <Input placeholder="例如：用户列表" maxLength={60} />
-                    </Form.Item>
-                    <Form.Item name="description" label="描述">
+                    <FormGrid columns={3}>
+                      <Form.Item name="name" label="接口名称" rules={[{ required: true, message: '请输入接口名称' }]}>
+                        <Input placeholder="例如：用户列表" maxLength={60} />
+                      </Form.Item>
+                      <Form.Item name="tags" label="标签">
+                        <Select mode="tags" placeholder="回车添加标签" tokenSeparators={[',']} />
+                      </Form.Item>
+                      <Form.Item name="enabled" label="状态" valuePropName="checked">
+                        <Switch checkedChildren="启用" unCheckedChildren="停用" />
+                      </Form.Item>
+                    </FormGrid>
+
+                    <Form.Item name="description" label="描述" className="form-span-full">
                       <Input.TextArea rows={2} placeholder="这个接口提供什么数据？给谁用？" maxLength={300} showCount />
                     </Form.Item>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '150px minmax(0, 1fr)', gap: 16 }}>
+                    <FormGrid columns={3}>
                       <Form.Item name="method" label="HTTP 方法" rules={[{ required: true }]}>
                         <Select options={METHOD_OPTIONS.map((m) => ({ value: m, label: m }))} />
                       </Form.Item>
                       <Form.Item
                         name="path"
                         label="路径"
+                        className="form-span-2"
                         rules={[
                           { required: true, message: '请输入路径' },
                           { pattern: /^\//, message: '路径要以 / 开头' },
@@ -426,23 +516,15 @@ export default function ApiEditor() {
                       >
                         <Input addonBefore="/gw" placeholder="/users" className="mono" />
                       </Form.Item>
-                    </div>
+                    </FormGrid>
 
-                    <Form.Item name="type" label="数据来源" rules={[{ required: true }]}>
+                    <Form.Item name="type" label="接口类型" rules={[{ required: true }]} extra={<span className="hint">Mock 适合静态数据；脚本适合轻量自定义逻辑；连接器适合代理第三方系统并统一认证。</span>}>
                       <Radio.Group optionType="button" buttonStyle="solid">
                         <Radio.Button value="mock">Mock 数据</Radio.Button>
-                        <Radio.Button value="connector">外部接口（连接器）</Radio.Button>
+                        <Radio.Button value="script">在线脚本</Radio.Button>
+                        <Radio.Button value="connector">连接器代理</Radio.Button>
                       </Radio.Group>
                     </Form.Item>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 160px', gap: 16 }}>
-                      <Form.Item name="tags" label="标签">
-                        <Select mode="tags" placeholder="回车添加标签" tokenSeparators={[',']} />
-                      </Form.Item>
-                      <Form.Item name="enabled" label="状态" valuePropName="checked">
-                        <Switch checkedChildren="启用" unCheckedChildren="停用" />
-                      </Form.Item>
-                    </div>
 
                     {!isNew && (
                       <div className="callout" style={{ marginTop: 4 }}>
@@ -461,7 +543,7 @@ export default function ApiEditor() {
             {
               key: 'data',
               forceRender: true,
-              label: type === 'connector' ? '连接器' : 'Mock 数据',
+              label: type === 'connector' ? '连接器' : type === 'script' ? '脚本' : 'Mock 数据',
               children: (
                 <div className="tab-body">
                   {type === 'connector' ? (
@@ -492,6 +574,76 @@ export default function ApiEditor() {
                         <JsonEditor value={connectorConfigText} onChange={setConnectorConfigText} height={200} filename="connector-config.json" />
                       </Form.Item>
                     </Panel>
+                  ) : type === 'script' ? (
+                    <div className="split">
+                      <Panel
+                        title="脚本 API"
+                        sub="JavaScript · handle(ctx)"
+                        extra={
+                          <>
+                            <Button
+                              size="small"
+                              onClick={() => setScriptCode(templates.data?.scriptApi || SCRIPT_STARTER)}
+                            >
+                              基础模板
+                            </Button>
+                            <Button
+                              size="small"
+                              onClick={() => setScriptCode(templates.data?.scriptApiExternal || SCRIPT_STARTER)}
+                            >
+                              外部 API 模板
+                            </Button>
+                          </>
+                        }
+                      >
+                        <JsonEditor
+                          value={scriptCode}
+                          onChange={setScriptCode}
+                          language="javascript"
+                          height={540}
+                          filename={`api-${id || 'new'}.js`}
+                          options={{ lineNumbers: true }}
+                        />
+                        <div className="hint" style={{ marginTop: 10 }}>
+                          <code>ctx.request</code> 提供 method / path / params / query / body / headers；
+                          返回值可为任意 JSON，或 <code>{'{ status, body, headers }'}</code>。
+                          平台注入 <code>http.request</code>、<code>utils</code>、<code>crypto</code>、<code>log()</code>。
+                          外部 API 使用绝对 URL，鉴权信息放 <code>ctx.config</code>，不要硬编码密钥。
+                          SSE 边收边推暂未支持，当前按完整响应返回。
+                        </div>
+                      </Panel>
+                      <div className="sticky-side">
+                        <Panel title="运行设置" sub="保存后由网关和 MCP 共同使用">
+                          <Form.Item name="scriptWrapper" label="响应包裹">
+                            <Radio.Group>
+                              <Radio value="raw">raw 原样返回</Radio>
+                              <Radio value="standard">standard 标准包裹</Radio>
+                            </Radio.Group>
+                          </Form.Item>
+                          <Form.Item name="scriptTimeoutMs" label="执行超时（毫秒）">
+                            <InputNumber min={500} max={30000} step={500} style={{ width: '100%' }} />
+                          </Form.Item>
+                          <Form.Item
+                            label="脚本配置（JSON）"
+                            extra={<span className="hint">注入为 ctx.config；适合放开关、字段映射等非敏感配置。</span>}
+                          >
+                            <JsonEditor
+                              value={scriptConfigText}
+                              onChange={setScriptConfigText}
+                              height={220}
+                              filename="script-config.json"
+                            />
+                          </Form.Item>
+                          <Alert
+                            type="info"
+                            showIcon
+                            message="保存后可在「调试」页运行"
+                            description="调试结果会包含脚本 log() 输出、最终状态码与响应体，便于在线排错。"
+                          />
+                        </Panel>
+                        <ScriptReferencePanel kind="script" />
+                      </div>
+                    </div>
                   ) : (
                     <MockDataTab
                       datasetText={datasetText}
@@ -572,7 +724,7 @@ export default function ApiEditor() {
                     <Panel title="当前推断结果" sub="保存后按最新数据计算">
                       <JsonPreview value={apiState.data?.inferredSchema} empty="保存接口后可查看自动推断的入参 Schema" />
                       <div className="hint" style={{ marginTop: 12 }}>
-                        Mock 接口按数据集字段推断；连接器接口建议显式填写 Schema 或覆盖此处的入参定义。
+                        Mock 接口按数据集字段推断；脚本与连接器接口建议显式填写 Schema 或覆盖此处的入参定义。
                       </div>
                     </Panel>
                   </div>
@@ -616,6 +768,19 @@ export default function ApiEditor() {
                     </Panel>
                     <div className="sticky-side">
                       <ResultConsole result={debugResult} error={debugError} loading={debugLoading} title="调试结果" />
+                      {debugResult && (
+                        <Panel title="保存测试用例" style={{ marginTop: 12 }}>
+                          <Input
+                            value={exampleName}
+                            onChange={(e) => setExampleName(e.target.value)}
+                            placeholder="测试用例名称"
+                            style={{ marginBottom: 10 }}
+                          />
+                          <Button block type="primary" icon={<SaveOutlined />} onClick={saveDebugExample}>
+                            保存当前请求与响应
+                          </Button>
+                        </Panel>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -658,11 +823,10 @@ export default function ApiEditor() {
               <span className="chip">{aiResult.source === 'llm' ? '大模型生成' : '内置生成器'}</span>
               {aiResult.notice && <span className="hint">{aiResult.notice}</span>}
             </div>
-            <Table
+            <DataTable
               size="small"
               rowKey={(_, i) => i}
-              pagination={false}
-              scroll={{ x: 'max-content', y: 260 }}
+              scroll={{ y: 260 }}
               dataSource={aiResult.records.slice(0, 6)}
               columns={Object.keys(aiResult.records[0] || {}).map((key) => ({
                 title: key,
@@ -705,7 +869,7 @@ export default function ApiEditor() {
         {!excelPreview ? (
           <Upload.Dragger accept=".xlsx,.xls,.csv" showUploadList={false} beforeUpload={handleExcel} maxCount={1}>
             <p className="ant-upload-drag-icon">
-              <FileExcelOutlined style={{ color: '#0F8A6E' }} />
+              <FileExcelOutlined style={{ color: 'var(--ok)' }} />
             </p>
             <p className="ant-upload-text">点击或拖拽表格到这里</p>
             <p className="ant-upload-hint">第一行作为字段名，空单元格会保留为空字符串</p>
@@ -717,11 +881,10 @@ export default function ApiEditor() {
               <span className="chip">工作表 {excelPreview.sheet}</span>
               <span className="chip signal">{excelPreview.rows.length} 行</span>
             </div>
-            <Table
+            <DataTable
               size="small"
               rowKey={(_, i) => i}
-              pagination={false}
-              scroll={{ x: 'max-content', y: 240 }}
+              scroll={{ y: 240 }}
               dataSource={excelPreview.rows.slice(0, 6)}
               columns={Object.keys(excelPreview.rows[0] || {}).slice(0, 8).map((key) => ({
                 title: key,

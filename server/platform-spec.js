@@ -6,19 +6,20 @@ export const COMPATIBILITY_POLICY =
 
 export const OBJECT_SPECS = {
   Api: {
-    description: '对外提供的接口定义。Mock 与连接器两种来源共用同一对象。',
+    description: '对外提供的接口定义。Mock、连接器与在线脚本三种来源共用同一对象。',
     fields: {
       id: 'string · 平台生成',
       name: 'string · 接口名称',
       description: 'string',
       method: 'GET | POST | PUT | PATCH | DELETE | ANY',
       path: 'string · 以 / 开头，对外地址为 /gw + path',
-      type: 'mock | connector',
+      type: 'mock | connector | script',
       enabled: 'boolean',
       tags: 'string[]',
       authPluginId: 'string | null · 入站认证插件',
       authConfig: 'object · 与插件默认配置合并',
       mock: '{ dataset, wrapper, delay, pagination, idField, errorRate }',
+      script: '{ code, config, wrapper, timeoutMs } · type=script 时必填；入口 handle(ctx) 可通过 http.request 调用外部 HTTP API',
       connectorId: 'string | null',
       connectorConfig: 'object',
       toolName: 'string · MCP 工具名',
@@ -74,33 +75,43 @@ export const OBJECT_SPECS = {
     },
   },
   McpServer: {
-    description: '一组 API 的 MCP 端点。每个绑定的 API 生成一个工具，走 Streamable HTTP。',
+    description: '一组业务 API 或平台 API 的 MCP 端点。每个绑定项生成一个工具，走 Streamable HTTP。',
     fields: {
       id: 'string',
       name: 'string',
       slug: 'string · 端点 /mcp/<slug>',
       description: 'string',
       apiIds: 'string[]',
+      platformEndpointIds: 'string[] · 平台 API 端点 ID，来自 /spec endpoints[].id',
       authPluginId: 'string | null · MCP 认证插件',
       authConfig: 'object',
       enabled: 'boolean',
+      system: 'boolean · 平台预置 Server',
     },
     example: {
       name: '用户中心 MCP',
       slug: 'user-center',
       apiIds: ['api_users', 'api_user_detail'],
+      platformEndpointIds: ['GET /docs', 'POST /docs/upload'],
       authPluginId: 'auth_mcp_token',
       authConfig: { token: 'mcp-demo-token' },
     },
   },
   Doc: {
-    description: '在线 Markdown 文档，支持 Mermaid，草稿与上线两种状态。',
+    description: '文档中心资产，支持文本编辑、复杂格式文件预览、版本历史、草稿与上线状态。',
     fields: {
       id: 'string',
       title: 'string',
       slug: 'string · 公开地址 /p/<slug>',
       summary: 'string',
-      content: 'string · Markdown',
+      format: 'string · md/txt/json/yaml/xml/pdf/docx/pptx 等',
+      editMode: 'editable | preview-only',
+      currentVersionId: 'string',
+      latestVersionNo: 'number',
+      allowPublicPreview: 'boolean',
+      content: 'string | null · 当前文本版本内容，兼容一期字段',
+      folderId: 'string | null · 所属文档文件夹',
+      tagIds: 'string[] · 文档标签 ID',
       status: 'draft | published',
       publishedAt: 'ISO 时间 | null',
       updatedAt: 'ISO 时间',
@@ -109,7 +120,122 @@ export const OBJECT_SPECS = {
       title: '快速开始',
       slug: 'quick-start',
       content: '# 快速开始',
+      folderId: null,
+      tagIds: [],
       status: 'published',
+    },
+  },
+  DocumentFolder: {
+    description: '文档文件夹，用于组织文档；最多 8 层，同级名称不可重复。',
+    fields: {
+      id: 'string',
+      name: 'string',
+      parentId: 'string | null',
+      description: 'string',
+      sortOrder: 'number',
+      disabled: 'boolean · 停用后不能新建或移入文档',
+      effectiveDisabled: 'boolean · 只读，自身或上级停用时为 true',
+      path: 'string · 只读，完整层级路径',
+      docCount: 'number · 只读',
+      childCount: 'number · 只读',
+      permissionCount: 'number · 只读',
+    },
+    example: {
+      name: '接入指南',
+      parentId: null,
+    },
+  },
+  DocumentTag: {
+    description: '文档标签，用于跨文件夹分类与批量维护。',
+    fields: {
+      id: 'string',
+      name: 'string',
+      color: 'string · #RRGGBB',
+      description: 'string',
+      docCount: 'number · 只读',
+    },
+    example: {
+      name: 'P0',
+      color: '#a33b45',
+    },
+  },
+  DocumentPermission: {
+    description: '文档资源级权限，可配置到文件夹或单个文档；文件夹可勾选包含下级。',
+    fields: {
+      resourceType: 'folder | document',
+      resourceId: 'string',
+      includeDescendants: 'boolean · 仅文件夹有效',
+      rules: 'Array<{ subjectType, subjectId, permission }>',
+      permission: 'read | write | manage',
+      subjectType: 'user | role',
+      subjectId: 'string',
+    },
+    example: {
+      resourceType: 'folder',
+      resourceId: 'docf_xxx',
+      includeDescendants: true,
+      rules: [
+        { subjectType: 'role', subjectId: 'role_doc_manager', permission: 'write' },
+      ],
+    },
+  },
+  DocumentVersion: {
+    description: '文档历史版本。每次文本保存、文件上传、替换、恢复、删除都会生成版本记录。',
+    fields: {
+      id: 'string',
+      docId: 'string',
+      versionNo: 'number',
+      action: 'create | save | upload | replace | delete | restore',
+      fileName: 'string',
+      mimeType: 'string',
+      size: 'number',
+      checksum: 'string',
+      storageKey: 'string',
+      createdBy: 'string',
+      sourceVersionNo: 'number | null',
+      createdAt: 'ISO 时间',
+    },
+  },
+  User: {
+    description: 'OAuth 登录后自动创建的平台用户，手机号和用户名以 OAuth userinfo 同步为准。',
+    fields: {
+      id: 'string',
+      provider: 'lingee',
+      subject: 'string · OAuth sub',
+      username: 'string',
+      displayName: 'string',
+      phone: 'string',
+      phoneSource: 'oauth',
+      email: 'string',
+      tenantId: 'string',
+      status: 'active | disabled',
+      roleIds: 'string[]',
+      roles: '[{ id, key, name }]',
+      permissions: 'string[] · 只读派生字段',
+    },
+  },
+  Role: {
+    description: '平台 RBAC 角色，包含内置权限项集合。',
+    fields: {
+      id: 'string',
+      key: 'string',
+      name: 'string',
+      description: 'string',
+      permissions: 'string[]',
+      system: 'boolean',
+      status: 'active | disabled',
+    },
+  },
+  ApiExample: {
+    description: 'API 调试测试用例，保存脱敏后的请求与响应快照，用于接口详情和 curl 示例。',
+    fields: {
+      id: 'string',
+      apiId: 'string',
+      name: 'string',
+      isDefault: 'boolean',
+      request: '{ query, headers, body, pathParams }',
+      response: '{ status, headers, body, duration, traceId }',
+      createdBy: 'string',
     },
   },
   Skill: {
@@ -210,6 +336,8 @@ export const ENDPOINTS = [
   { group: '连接器', method: 'PUT', path: '/connectors/{id}', summary: '更新连接器' },
   { group: '连接器', method: 'DELETE', path: '/connectors/{id}', summary: '删除连接器（被引用时拒绝）' },
   { group: '连接器', method: 'POST', path: '/connectors/{id}/test', summary: '用测试请求运行连接器' },
+  { group: '脚本', method: 'GET', path: '/scripts/templates', summary: '读取认证、连接器与脚本 API 模板' },
+  { group: '脚本', method: 'POST', path: '/scripts/test-api', summary: '使用当前编辑器内容运行脚本 API' },
 
   { group: '认证', method: 'GET', path: '/auth-plugins?type=api|mcp', summary: '列出认证插件' },
   { group: '认证', method: 'POST', path: '/auth-plugins', summary: '创建认证插件' },
@@ -227,12 +355,49 @@ export const ENDPOINTS = [
   { group: 'MCP', method: 'POST', path: '/mcp-servers/{id}/test', summary: '通过官方 MCP Client 检测连通性与调用工具' },
 
   { group: '文档', method: 'GET', path: '/docs', summary: '列出文档' },
+  { group: '文档', method: 'PATCH', path: '/docs/batch', summary: '批量移动文档或追加/覆盖/移除标签' },
+  { group: '文档', method: 'POST', path: '/docs/batch-delete', summary: '批量删除文档（仅超级管理员）' },
   { group: '文档', method: 'POST', path: '/docs', summary: '创建草稿' },
+  { group: '文档', method: 'POST', path: '/docs/upload', summary: '上传 PDF/DOCX/PPTX/HTML 或文本文件创建文档' },
   { group: '文档', method: 'GET', path: '/docs/{id}', summary: '读取文档' },
   { group: '文档', method: 'PUT', path: '/docs/{id}', summary: '更新文档' },
   { group: '文档', method: 'DELETE', path: '/docs/{id}', summary: '删除文档' },
   { group: '文档', method: 'POST', path: '/docs/{id}/publish', summary: '上线文档' },
   { group: '文档', method: 'POST', path: '/docs/{id}/unpublish', summary: '下线文档' },
+  { group: '文档', method: 'GET', path: '/docs/{id}/versions', summary: '列出历史版本' },
+  { group: '文档', method: 'POST', path: '/docs/{id}/versions', summary: '保存文本新版本' },
+  { group: '文档', method: 'POST', path: '/docs/{id}/versions/upload', summary: '上传新文件版本' },
+  { group: '文档', method: 'GET', path: '/docs/{id}/versions/{versionId}/content', summary: '读取版本预览内容' },
+  { group: '文档', method: 'GET', path: '/docs/{id}/versions/{versionId}/download', summary: '下载版本文件' },
+  { group: '文档', method: 'POST', path: '/docs/{id}/versions/{versionId}/restore', summary: '恢复历史版本' },
+  { group: '文档', method: 'DELETE', path: '/docs/{id}/versions/{versionId}', summary: '清除单个历史版本' },
+  { group: '文档', method: 'GET', path: '/doc-folders', summary: '列出文档文件夹与文档数量' },
+  { group: '文档', method: 'POST', path: '/doc-folders', summary: '创建文档文件夹' },
+  { group: '文档', method: 'PUT', path: '/doc-folders/{id}', summary: '重命名或移动文档文件夹' },
+  { group: '文档', method: 'DELETE', path: '/doc-folders/{id}', summary: '删除空文件夹；存在子级、文档或权限规则时阻止' },
+  { group: '文档', method: 'GET', path: '/doc-tags', summary: '列出文档标签与使用数量' },
+  { group: '文档', method: 'POST', path: '/doc-tags', summary: '创建文档标签' },
+  { group: '文档', method: 'PUT', path: '/doc-tags/{id}', summary: '更新文档标签' },
+  { group: '文档', method: 'DELETE', path: '/doc-tags/{id}', summary: '删除标签并从文档中移除' },
+  { group: '文档', method: 'GET', path: '/doc-permissions/subjects', summary: '列出可授权的用户与角色' },
+  { group: '文档', method: 'GET', path: '/doc-permissions/{resourceType}/{resourceId}', summary: '读取文件夹或文档权限' },
+  { group: '文档', method: 'PUT', path: '/doc-permissions/{resourceType}/{resourceId}', summary: '替换文件夹或文档权限' },
+
+  { group: 'API 示例', method: 'GET', path: '/apis/{id}/examples', summary: '列出 API 测试用例' },
+  { group: 'API 示例', method: 'POST', path: '/apis/{id}/examples', summary: '保存测试用例' },
+  { group: 'API 示例', method: 'GET', path: '/apis/{id}/examples/{exampleId}', summary: '读取测试用例' },
+  { group: 'API 示例', method: 'PUT', path: '/apis/{id}/examples/{exampleId}', summary: '更新测试用例' },
+  { group: 'API 示例', method: 'DELETE', path: '/apis/{id}/examples/{exampleId}', summary: '删除测试用例' },
+  { group: 'API 示例', method: 'POST', path: '/apis/{id}/examples/{exampleId}/run', summary: '重新执行测试用例并更新响应快照' },
+
+  { group: '权限', method: 'GET', path: '/me', summary: '当前用户、角色与权限' },
+  { group: '权限', method: 'GET', path: '/permissions', summary: '权限项目录' },
+  { group: '权限', method: 'GET', path: '/users', summary: '用户列表' },
+  { group: '权限', method: 'PATCH', path: '/users/{id}', summary: '分配用户角色或启停用户' },
+  { group: '权限', method: 'GET', path: '/roles', summary: '角色列表' },
+  { group: '权限', method: 'POST', path: '/roles', summary: '创建角色' },
+  { group: '权限', method: 'PUT', path: '/roles/{id}', summary: '更新角色与权限项' },
+  { group: '权限', method: 'DELETE', path: '/roles/{id}', summary: '删除未使用的自定义角色' },
 
   { group: '工具', method: 'POST', path: '/ai/mock', summary: 'AI / 内置生成器生成 Mock 数据' },
   { group: '工具', method: 'POST', path: '/ai/test', summary: '测试 OpenAI / Anthropic 协议连通性' },
@@ -264,6 +429,88 @@ export const ENDPOINTS = [
   { group: '日志', method: 'DELETE', path: '/logs', summary: '清空调用日志' },
 ];
 
+export function platformEndpointId(endpoint) {
+  return `${String(endpoint?.method || 'GET').toUpperCase()} ${endpoint?.path || '/'}`;
+}
+
+export function platformEndpointsWithIds(endpoints = ENDPOINTS) {
+  return endpoints.map((endpoint) => ({
+    ...endpoint,
+    id: platformEndpointId(endpoint),
+  }));
+}
+
+function endpointIdsForGroups(groups) {
+  const selected = new Set(groups);
+  return ENDPOINTS.filter((endpoint) => selected.has(endpoint.group)).map(platformEndpointId);
+}
+
+export const PLATFORM_MODULE_PRESETS = [
+  {
+    id: 'mcp_platform_docs',
+    name: '平台文档 MCP',
+    slug: 'platform-docs',
+    description: '管理文档、文件夹、标签与文档资源权限。',
+    platformEndpointIds: endpointIdsForGroups(['文档']),
+  },
+  {
+    id: 'mcp_platform_apis',
+    name: '接口管理 MCP',
+    slug: 'platform-apis',
+    description: '查询、创建、更新、执行接口，并管理接口测试示例。',
+    platformEndpointIds: endpointIdsForGroups(['API', 'API 示例']),
+  },
+  {
+    id: 'mcp_platform_connectors',
+    name: '连接器 MCP',
+    slug: 'platform-connectors',
+    description: '读取、创建和更新连接器脚本，查看连接器使用情况。',
+    platformEndpointIds: endpointIdsForGroups(['连接器']),
+  },
+  {
+    id: 'mcp_platform_auth',
+    name: '认证 SPI MCP',
+    slug: 'platform-auth',
+    description: '管理 API 与 MCP 认证插件，在线调试 authenticate(ctx) 脚本。',
+    platformEndpointIds: endpointIdsForGroups(['认证']),
+  },
+  {
+    id: 'mcp_platform_servers',
+    name: 'MCP Server 管理 MCP',
+    slug: 'platform-servers',
+    description: '管理 MCP Server、绑定 API 平台端点并检查工具连通性。',
+    platformEndpointIds: endpointIdsForGroups(['MCP']),
+  },
+  {
+    id: 'mcp_platform_access',
+    name: '权限管理 MCP',
+    slug: 'platform-access',
+    description: '查看当前身份、权限目录、用户与角色配置。',
+    platformEndpointIds: endpointIdsForGroups(['权限']),
+  },
+  {
+    id: 'mcp_platform_skills',
+    name: '技能中心 MCP',
+    slug: 'platform-skills',
+    description: '管理资源生成技能、版本与预置状态。',
+    platformEndpointIds: endpointIdsForGroups(['技能']),
+  },
+  {
+    id: 'mcp_platform_logs',
+    name: '日志观测 MCP',
+    slug: 'platform-logs',
+    description: '按 traceId、状态和路径查询调用日志与完整链路。',
+    platformEndpointIds: endpointIdsForGroups(['日志']),
+  },
+].map((preset) => ({
+  ...preset,
+  authPluginId: 'auth_platform',
+  authConfig: { token: 'platform-demo-token' },
+  enabled: true,
+  system: true,
+  scope: 'platform',
+}));
+
 const idSchema = { type: 'string', description: '资源 ID' };
 
 export const PLATFORM_MCP_TOOLS = [
@@ -292,7 +539,7 @@ export const PLATFORM_MCP_TOOLS = [
         name: { type: 'string', description: '接口名称' },
         path: { type: 'string', description: '以 / 开头，例如 /invoices' },
         method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'ANY'], default: 'GET' },
-        type: { type: 'string', enum: ['mock', 'connector'], default: 'mock', description: '数据来源' },
+        type: { type: 'string', enum: ['mock', 'connector', 'script'], default: 'mock', description: '接口类型' },
         description: { type: 'string' },
         prompt: { type: 'string', description: '自然语言描述，用于生成 Mock 数据（type=mock）' },
         count: { type: 'integer', description: '生成条数，默认 8', minimum: 1, maximum: 100 },
@@ -300,6 +547,14 @@ export const PLATFORM_MCP_TOOLS = [
         wrapper: { type: 'string', enum: ['raw', 'standard'], default: 'standard' },
         connectorId: { type: 'string', description: 'type=connector 时必填' },
         connectorConfig: { type: 'object', description: '连接器接口级配置' },
+        scriptCode: {
+          type: 'string',
+          description:
+            'type=script 时必填，JavaScript 源码，必须实现 handle(ctx)。可用 http.request 同步调用外部 HTTP API；SSE 流式转发暂未支持。',
+        },
+        scriptConfig: { type: 'object', description: 'type=script 时注入 ctx.config 的默认配置' },
+        scriptWrapper: { type: 'string', enum: ['raw', 'standard'], description: '脚本 API 响应是否包裹为 { code, message, data }' },
+        scriptTimeoutMs: { type: 'integer', description: '脚本执行超时，500-30000 毫秒', minimum: 500, maximum: 30000 },
         authPluginId: { type: 'string', description: '可选，API 认证插件 ID' },
         toolName: { type: 'string', description: 'MCP 工具名，例如 list_invoices' },
         toolDescription: { type: 'string' },
@@ -310,7 +565,7 @@ export const PLATFORM_MCP_TOOLS = [
   },
   {
     name: 'platform_update_api',
-    description: '更新 API 的指定字段；mockData 会替换整个数据集。',
+    description: '更新 API 的名称、描述、类型、路径、脚本、Mock 数据、连接器绑定、认证和 MCP 属性。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -319,11 +574,21 @@ export const PLATFORM_MCP_TOOLS = [
         description: { type: 'string' },
         path: { type: 'string' },
         method: { type: 'string' },
+        type: { type: 'string', enum: ['mock', 'connector', 'script'] },
         mockData: { type: 'array', items: { type: 'object' } },
         wrapper: { type: 'string', enum: ['raw', 'standard'] },
+        scriptCode: { type: 'string', description: '替换脚本 API 源码' },
+        scriptConfig: { type: 'object' },
+        scriptWrapper: { type: 'string', enum: ['raw', 'standard'] },
+        scriptTimeoutMs: { type: 'integer', minimum: 500, maximum: 30000 },
+        connectorId: { type: ['string', 'null'] },
+        connectorConfig: { type: 'object' },
+        tags: { type: 'array', items: { type: 'string' } },
+        authConfig: { type: 'object' },
         authPluginId: { type: ['string', 'null'] },
         toolName: { type: 'string' },
         toolDescription: { type: 'string' },
+        mcpInputSchema: { type: ['object', 'null'] },
         enabled: { type: 'boolean' },
       },
       required: ['id'],
@@ -354,23 +619,28 @@ export const PLATFORM_MCP_TOOLS = [
   },
   {
     name: 'platform_create_mcp_server',
-    description: '把一组 API 创建为 MCP Server，返回可连接的 /mcp/<slug> 端点。',
+    description: '把一组业务 API 或平台 API 端点创建为 MCP Server，返回可连接的 /mcp/<slug> 端点。',
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string' },
         slug: { type: 'string', description: '小写字母/数字/-/_，省略时按名称生成' },
         description: { type: 'string' },
-        apiIds: { type: 'array', items: { type: 'string' }, description: '要开放为工具的 API ID' },
+        apiIds: { type: 'array', items: { type: 'string' }, description: '要开放为工具的业务 API ID' },
+        platformEndpointIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '要开放为工具的平台 API 端点 ID，可从 platform_get_spec().endpoints[].id 获取',
+        },
         authPluginId: { type: 'string', description: 'MCP 认证插件 ID' },
         authConfig: { type: 'object', description: '认证配置，如 { token }' },
       },
-      required: ['name', 'apiIds'],
+      required: ['name'],
     },
   },
   {
     name: 'platform_update_mcp_server',
-    description: '更新 MCP Server 的名称、描述、绑定的 API、认证或启用状态。',
+    description: '更新 MCP Server 的名称、描述、绑定的业务 API、平台 API、认证或启用状态。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -378,6 +648,7 @@ export const PLATFORM_MCP_TOOLS = [
         name: { type: 'string' },
         description: { type: 'string' },
         apiIds: { type: 'array', items: { type: 'string' } },
+        platformEndpointIds: { type: 'array', items: { type: 'string' } },
         authPluginId: { type: ['string', 'null'] },
         authConfig: { type: 'object' },
         enabled: { type: 'boolean' },
@@ -388,6 +659,11 @@ export const PLATFORM_MCP_TOOLS = [
   {
     name: 'platform_get_mcp_server',
     description: '读取 MCP Server 详情：绑定的 API、认证配置与生成的工具。',
+    inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
+  },
+  {
+    name: 'platform_delete_mcp_server',
+    description: '删除 MCP Server 端点。不会删除其绑定的 API。',
     inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
   },
   {
@@ -408,6 +684,32 @@ export const PLATFORM_MCP_TOOLS = [
       },
       required: ['name', 'code'],
     },
+  },
+  {
+    name: 'platform_get_connector',
+    description: '读取连接器完整信息，包括可在线修改的脚本源码、配置和启用状态。',
+    inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
+  },
+  {
+    name: 'platform_update_connector',
+    description: '更新连接器名称、描述、脚本源码、配置或启用状态。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: idSchema,
+        name: { type: 'string' },
+        description: { type: 'string' },
+        code: { type: 'string' },
+        config: { type: 'object' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'platform_delete_connector',
+    description: '删除没有被 API 引用的连接器。',
+    inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
   },
   {
     name: 'platform_list_auth_plugins',
@@ -431,6 +733,33 @@ export const PLATFORM_MCP_TOOLS = [
       },
       required: ['name', 'type', 'code'],
     },
+  },
+  {
+    name: 'platform_get_auth_plugin',
+    description: '读取认证 SPI 完整信息，包括 authenticate(ctx) 脚本源码与默认配置。',
+    inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
+  },
+  {
+    name: 'platform_update_auth_plugin',
+    description: '更新认证 SPI 的名称、描述、脚本源码、默认配置或启用状态。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: idSchema,
+        name: { type: 'string' },
+        type: { type: 'string', enum: ['api', 'mcp'] },
+        description: { type: 'string' },
+        code: { type: 'string' },
+        defaultConfig: { type: 'object' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'platform_delete_auth_plugin',
+    description: '删除未被 API 或 MCP Server 引用的认证 SPI。',
+    inputSchema: { type: 'object', properties: { id: idSchema }, required: ['id'] },
   },
   {
     name: 'platform_list_docs',
@@ -510,7 +839,7 @@ export const PLATFORM_MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        skillKey: { type: 'string', description: '技能标识，例如 mock-api、mcp-server、connector、auth-plugin、full-demo' },
+        skillKey: { type: 'string', description: '技能标识，例如 mock-api、script-api、mcp-server、connector、auth-plugin、full-demo' },
         skillId: { type: 'string', description: '技能 ID，与 skillKey 二选一' },
         prompt: { type: 'string', description: '业务描述，例如：生成一个发票查询接口，包含 8 条数据' },
         title: { type: 'string', description: '会话标题，可选' },
@@ -569,7 +898,14 @@ export function buildPlatformSpec({ baseUrl }) {
       legacyAlias: '/admin 为兼容别名，UI 已全部使用 /platform/v1',
     },
     objects: OBJECT_SPECS,
-    endpoints: ENDPOINTS,
+    endpoints: platformEndpointsWithIds(),
+    modulePresets: PLATFORM_MODULE_PRESETS.map((preset) => ({
+      name: preset.name,
+      slug: preset.slug,
+      description: preset.description,
+      platformEndpointIds: preset.platformEndpointIds,
+      endpoint: `${baseUrl}/mcp/${preset.slug}`,
+    })),
     mcp: {
       endpoint: `${baseUrl}/mcp/platform`,
       transport: 'streamable-http',

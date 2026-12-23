@@ -80,7 +80,7 @@ export default function AuthPlugins() {
               >
                 <div className="resource-card-head">
                   <div className="row" style={{ gap: 8 }}>
-                    <SafetyCertificateOutlined style={{ color: '#B88600', fontSize: 16 }} />
+                    <SafetyCertificateOutlined style={{ color: 'var(--warn)', fontSize: 16 }} />
                     <span className="resource-name">{plugin.name}</span>
                   </div>
                   <span className={`chip ${plugin.type === 'mcp' ? 'signal' : ''}`}>

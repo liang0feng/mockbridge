@@ -6,7 +6,6 @@ import {
   Input,
   Select,
   Spin,
-  Table,
 } from 'antd';
 import {
   DeleteOutlined,
@@ -18,6 +17,7 @@ import { api, formatTime } from '../api.js';
 import { useApi } from '../hooks.js';
 import {
   CopyButton,
+  DataTable,
   EmptyState,
   HttpStatus,
   JsonPreview,
@@ -34,6 +34,8 @@ const KIND_LABEL = {
   mcp: 'MCP',
   agent: 'Agent',
   studio: '会话',
+  script: '脚本日志',
+  audit: '审计',
 };
 
 const KIND_OPTIONS = [
@@ -43,6 +45,8 @@ const KIND_OPTIONS = [
   { value: 'mcp', label: 'MCP' },
   { value: 'agent', label: 'Agent 工具' },
   { value: 'studio', label: '生成会话' },
+  { value: 'script', label: '脚本日志' },
+  { value: 'audit', label: '审计日志' },
 ];
 
 const STATUS_OPTIONS = [
@@ -172,7 +176,7 @@ export default function Logs() {
             {row.apiName || row.toolName || row.skillName || row.subject || '—'}
           </div>
           {(row.note || row.authError) && (
-            <div className="cell-sub" style={{ color: '#B92F2F', maxWidth: 210 }}>
+            <div className="cell-sub" style={{ color: 'var(--err)', maxWidth: 210 }}>
               {row.note || row.authError}
             </div>
           )}
@@ -219,7 +223,7 @@ export default function Logs() {
             <div className="toolbar">
               <Input
                 allowClear
-                prefix={<SearchOutlined style={{ color: '#A6AEBB' }} />}
+                prefix={<SearchOutlined style={{ color: 'var(--ink-400)' }} />}
                 placeholder="traceId"
                 style={{ width: 240 }}
                 value={filters.traceId}
@@ -274,12 +278,11 @@ export default function Logs() {
             desc="发起一次网关、平台 API 或 MCP 调用后，这里会出现完整记录。"
           />
         ) : (
-          <Table
+          <DataTable
             dataSource={logs.data}
             columns={columns}
             rowKey="id"
             size="middle"
-            pagination={{ pageSize: 20, showSizeChanger: false }}
             onRow={(row) => ({
               onClick: () => openLog(row),
               className: 'clickable-row',
@@ -320,8 +323,15 @@ export default function Logs() {
             </div>
 
             {(selected.note || selected.authError) && (
-              <div className="callout" style={{ color: '#B92F2F' }}>
+              <div className="callout" style={{ color: 'var(--err)' }}>
                 {selected.note || selected.authError}
+              </div>
+            )}
+
+            {selected.message && (
+              <div>
+                <div className="section-label">业务日志</div>
+                <pre className="json-preview">{selected.message}</pre>
               </div>
             )}
 
@@ -362,6 +372,12 @@ export default function Logs() {
               <div>
                 <div className="section-label">上游 / 脚本日志</div>
                 <JsonPreview value={selected.upstreamLogs} />
+              </div>
+            )}
+            {selected.data !== undefined && (
+              <div>
+                <div className="section-label">结构化数据</div>
+                <JsonPreview value={selected.data} />
               </div>
             )}
           </div>

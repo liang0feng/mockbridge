@@ -1,19 +1,51 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { nanoid } from 'nanoid';
+/**
+ * 兼容门面：业务代码继续使用 all/find/insert/update/remove，
+ * 底层已切换为 SQLite。新模块优先使用 repository，不再直接依赖该门面。
+ */
+import {
+  DATA_DIR,
+  DB_FILE,
+  all as sqliteAll,
+  find as sqliteFind,
+  insert as sqliteInsert,
+  update as sqliteUpdate,
+  remove as sqliteRemove,
+  count,
+  clearCollection,
+  trimCollection,
+  transaction,
+  getSetting,
+  setSetting,
+  clearSettings,
+} from './base/db.js';
+import { createId } from './base/id.js';
+import { nowIso } from './base/time.js';
 import { seedData } from './seed.js';
 import { createDefaultSkills } from './skill-defaults.js';
+import { createDefaultRoles } from './platform/security/permissions.js';
+import { PLATFORM_MODULE_PRESETS } from './platform-spec.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const DATA_DIR = process.env.MOCKBRIDGE_DATA_DIR
-  ? path.resolve(process.env.MOCKBRIDGE_DATA_DIR)
-  : path.join(__dirname, 'data');
-const DB_FILE = path.join(DATA_DIR, 'db.json');
+export { DATA_DIR, DB_FILE };
 
-const COLLECTIONS = ['apis', 'connectors', 'authPlugins', 'mcpServers', 'docs', 'skills', 'sessions', 'logs'];
+const COLLECTIONS = [
+  'apis',
+  'connectors',
+  'authPlugins',
+  'mcpServers',
+  'docs',
+  'docVersions',
+  'docFolders',
+  'docTags',
+  'docPermissions',
+  'users',
+  'roles',
+  'skills',
+  'sessions',
+  'apiExamples',
+  'logs',
+];
 
-let db = null;
+let initialized = false;
 
 function clampNumber(value, min, max, fallback) {
   const n = Number(value);
@@ -41,15 +73,15 @@ export function normalizeSettings(settings = {}) {
       baseUrl: llm.baseUrl || '',
       model: llm.model || '',
       apiKey: llm.apiKey || '',
-      maxTokens: Number(llm.maxTokens) || 2048,
+      maxTokens: clampNumber(llm.maxTokens, 64, 1000000, 2048),
       temperature: Number.isFinite(Number(llm.temperature)) ? Number(llm.temperature) : 0.4,
       apiVersion: llm.apiVersion || '2023-06-01',
     },
     agent: {
-      maxSteps: clampNumber(agent.maxSteps, 1, 20, 10),
-      maxToolCallsPerStep: clampNumber(agent.maxToolCallsPerStep, 1, 10, 5),
-      historyLimit: clampNumber(agent.historyLimit, 4, 30, 12),
-      timeoutMs: clampNumber(agent.timeoutMs, 30000, 300000, 120000),
+      maxSteps: clampNumber(agent.maxSteps, 1, 100, 10),
+      maxToolCallsPerStep: clampNumber(agent.maxToolCallsPerStep, 1, 50, 5),
+      historyLimit: clampNumber(agent.historyLimit, 4, 100, 12),
+      timeoutMs: clampNumber(agent.timeoutMs, 30000, 1800000, 120000),
     },
     logs: {
       retention: clampNumber(logs.retention, 100, 5000, 1000),
@@ -57,143 +89,167 @@ export function normalizeSettings(settings = {}) {
   };
 }
 
-function migrateBuiltinSkills(database) {
-  const defaults = createDefaultSkills();
-  const now = new Date().toISOString();
-  let changed = false;
-
-  for (const def of defaults) {
-    if (!database.skills.some((s) => s.key === def.key)) {
-      database.skills.push(JSON.parse(JSON.stringify(def)));
-      changed = true;
-    }
+function insertSeed(seed) {
+  for (const collection of COLLECTIONS) {
+    for (const item of seed[collection] || []) sqliteInsert(collection, item);
   }
-
-  for (const def of defaults) {
-    const skill = database.skills.find((s) => s.key === def.key && s.builtin);
-    if (!skill || !Array.isArray(skill.versions) || !skill.versions.length) continue;
-    const nextContent = def.versions[0].content;
-    if (skill.versions.some((v) => v.content === nextContent)) continue;
-
-    const active =
-      skill.versions.find((v) => v.version === skill.activeVersion) ||
-      skill.versions[skill.versions.length - 1];
-    if (!active || active.builtin !== true) continue;
-
-    const latest =
-      Math.max(skill.latestVersion || 0, ...skill.versions.map((v) => Number(v.version) || 0)) + 1;
-    skill.versions.push({
-      version: latest,
-      content: nextContent,
-      note: '内置技能更新为最新版本',
-      builtin: true,
-      preset: true,
-      createdBy: 'MockBridge',
-      createdAt: now,
-    });
-    skill.latestVersion = latest;
-    skill.activeVersion = latest;
-    skill.updatedAt = now;
-    changed = true;
-  }
-
-  if (changed) persist();
+  setSetting('settings', normalizeSettings(seed.settings));
 }
 
-function load() {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (fs.existsSync(DB_FILE)) {
-    try {
-      db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-      for (const c of COLLECTIONS) if (!Array.isArray(db[c])) db[c] = [];
-      db.settings = normalizeSettings(db.settings);
-      if (!db.skills.length) {
-        db.skills = createDefaultSkills();
-        persist();
-      }
-      migrateBuiltinSkills(db);
-      return;
-    } catch (err) {
-      console.error('[store] db.json 解析失败，使用种子数据:', err.message);
-    }
+function repairDefaults() {
+  if (!count('roles')) {
+    createDefaultRoles().forEach((role) => sqliteInsert('roles', role));
   }
-  db = seedData();
-  db.settings = normalizeSettings(db.settings);
-  migrateBuiltinSkills(db);
-  persist();
+  if (!count('skills')) {
+    createDefaultSkills().forEach((skill) => sqliteInsert('skills', skill));
+  }
+}
+
+function repairPlatformMcpServers() {
+  const now = nowIso();
+  const existing = sqliteAll('mcpServers');
+  for (const preset of PLATFORM_MODULE_PRESETS) {
+    if (existing.some((server) => server.id === preset.id || server.slug === preset.slug)) continue;
+    sqliteInsert('mcpServers', {
+      ...preset,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+}
+
+function migrateBuiltinSkills() {
+  const defaults = createDefaultSkills();
+  const now = nowIso();
+  for (const def of defaults) {
+    const existing = sqliteAll('skills').find((skill) => skill.key === def.key);
+    if (!existing) {
+      sqliteInsert('skills', def);
+      continue;
+    }
+    if (!existing.builtin || !Array.isArray(existing.versions) || !existing.versions.length) continue;
+    const nextContent = def.versions[0].content;
+    if (existing.versions.some((version) => version.content === nextContent)) continue;
+    const active =
+      existing.versions.find((version) => version.version === existing.activeVersion) ||
+      existing.versions[existing.versions.length - 1];
+    if (!active?.builtin) continue;
+    const latest =
+      Math.max(existing.latestVersion || 0, ...existing.versions.map((version) => Number(version.version) || 0)) + 1;
+    sqliteUpdate('skills', existing.id, {
+      versions: [
+        ...existing.versions,
+        {
+          version: latest,
+          content: nextContent,
+          note: '内置技能更新为最新版本',
+          builtin: true,
+          preset: true,
+          createdBy: 'MockBridge',
+          createdAt: now,
+        },
+      ],
+      latestVersion: latest,
+      activeVersion: latest,
+    });
+  }
+}
+
+export function initializeStore() {
+  if (initialized) return;
+  const empty = COLLECTIONS.every((collection) => count(collection) === 0);
+  if (empty) insertSeed(seedData());
+  repairDefaults();
+  repairPlatformMcpServers();
+  if (!getSetting('settings')) setSetting('settings', normalizeSettings(seedData().settings));
+  migrateBuiltinSkills();
+  initialized = true;
 }
 
 export function persist() {
-  const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
-  fs.renameSync(tmp, DB_FILE);
+  initializeStore();
 }
 
 export function getDb() {
-  if (!db) load();
-  return db;
+  initializeStore();
+  const snapshot = {};
+  for (const collection of COLLECTIONS) snapshot[collection] = sqliteAll(collection);
+  snapshot.settings = getSettings();
+  return snapshot;
 }
 
 export function all(name) {
-  return getDb()[name] || [];
+  initializeStore();
+  return sqliteAll(name);
 }
 
 export function find(name, id) {
-  return all(name).find((x) => x.id === id) || null;
+  initializeStore();
+  return sqliteFind(name, id);
 }
 
 export function insert(name, doc) {
-  const now = new Date().toISOString();
-  const item = { id: doc.id || uid(name.slice(0, 3)), createdAt: now, updatedAt: now, ...doc };
-  getDb()[name].unshift(item);
-  persist();
-  return item;
+  initializeStore();
+  return sqliteInsert(name, doc);
 }
 
 export function update(name, id, patch) {
-  const list = all(name);
-  const idx = list.findIndex((x) => x.id === id);
-  if (idx < 0) return null;
-  const clean = Object.fromEntries(Object.entries(patch || {}).filter(([, v]) => v !== undefined));
-  list[idx] = { ...list[idx], ...clean, id, updatedAt: new Date().toISOString() };
-  persist();
-  return list[idx];
+  initializeStore();
+  return sqliteUpdate(name, id, patch);
 }
 
 export function remove(name, id) {
-  const list = all(name);
-  const idx = list.findIndex((x) => x.id === id);
-  if (idx < 0) return false;
-  list.splice(idx, 1);
-  persist();
-  return true;
+  initializeStore();
+  return sqliteRemove(name, id);
 }
 
 export function uid(prefix = 'id') {
-  return prefix + '_' + nanoid(8);
+  return createId(prefix);
 }
 
 export function getSettings() {
-  return getDb().settings;
+  initializeStore();
+  return normalizeSettings(getSetting('settings', seedData().settings));
 }
 
 export function setSettings(patch) {
-  db.settings = { ...db.settings, ...patch };
-  persist();
-  return db.settings;
+  initializeStore();
+  const next = normalizeSettings({ ...getSettings(), ...patch });
+  setSetting('settings', next);
+  return next;
 }
 
 export function addLog(entry) {
-  const database = getDb();
-  const logs = database.logs;
-  const retention = clampNumber(database.settings?.logs?.retention, 100, 5000, 1000);
-  logs.unshift({ id: uid('log'), at: new Date().toISOString(), ...entry });
-  if (logs.length > retention) logs.length = retention;
-  persist();
+  initializeStore();
+  const settings = getSettings();
+  const retention = clampNumber(settings.logs?.retention, 100, 5000, 1000);
+  const log = sqliteInsert('logs', {
+    id: entry.id || createId('log'),
+    at: entry.at || nowIso(),
+    ...entry,
+  });
+  if (count('logs') > retention) trimCollection('logs', retention);
+  return log;
+}
+
+export function clearLogs() {
+  initializeStore();
+  clearCollection('logs');
+}
+
+export function trimLogs(limit) {
+  initializeStore();
+  trimCollection('logs', limit);
 }
 
 export function resetDb() {
-  db = seedData();
-  db.settings = normalizeSettings(db.settings);
-  persist();
+  for (const collection of COLLECTIONS) clearCollection(collection);
+  clearSettings();
+  initialized = false;
+  initializeStore();
+}
+
+export function runInTransaction(fn) {
+  initializeStore();
+  return transaction(fn);
 }

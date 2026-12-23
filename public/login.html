@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>登录 · MockBridge</title>
+    <style>
+      :root {
+        color-scheme: light;
+        --ink: #142033;
+        --muted: #667085;
+        --line: #dfe5ee;
+        --paper: #f4f7fb;
+        --surface: #ffffff;
+        --brand: #315efb;
+        --brand-ink: #17358f;
+        --signal: #ffc53d;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background:
+          linear-gradient(135deg, rgba(49, 94, 251, 0.08), transparent 42%),
+          radial-gradient(circle at 88% 8%, rgba(255, 197, 61, 0.18), transparent 26%),
+          var(--paper);
+        color: var(--ink);
+        font-family: "Segoe UI", "Microsoft YaHei", ui-sans-serif, sans-serif;
+      }
+
+      main {
+        width: min(1120px, calc(100% - 40px));
+        min-height: 100vh;
+        margin: 0 auto;
+        display: grid;
+        grid-template-columns: minmax(0, 1.05fr) minmax(360px, 0.72fr);
+        gap: 56px;
+        align-items: center;
+        padding: 48px 0;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 30px;
+      }
+
+      .mark {
+        width: 46px;
+        height: 46px;
+        border-radius: 12px;
+        background: #0e1a2b;
+        display: grid;
+        place-items: center;
+        box-shadow: 0 10px 30px rgba(14, 26, 43, 0.16);
+      }
+
+      .brand strong {
+        display: block;
+        font-size: 19px;
+        letter-spacing: 0;
+      }
+
+      .brand span {
+        display: block;
+        margin-top: 2px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      h1 {
+        max-width: 640px;
+        margin: 0;
+        font-size: clamp(36px, 5vw, 64px);
+        line-height: 1.05;
+        letter-spacing: -1.8px;
+      }
+
+      .lead {
+        max-width: 620px;
+        margin: 22px 0 0;
+        color: var(--muted);
+        font-size: 17px;
+        line-height: 1.8;
+      }
+
+      .login-panel {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 28px;
+        box-shadow: 0 24px 70px rgba(20, 32, 51, 0.12);
+      }
+
+      .panel-title {
+        margin: 0 0 8px;
+        font-size: 22px;
+      }
+
+      .panel-copy {
+        margin: 0 0 24px;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1.7;
+      }
+
+      .primary {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 46px;
+        border-radius: 6px;
+        background: var(--brand);
+        color: #fff;
+        font-weight: 700;
+        text-decoration: none;
+      }
+
+      .primary:hover {
+        background: #244bd7;
+      }
+
+      .status {
+        min-height: 22px;
+        margin-top: 16px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .status.error {
+        color: #b42318;
+      }
+
+      .divider {
+        height: 1px;
+        margin: 24px 0 20px;
+        background: var(--line);
+      }
+
+      .links-title {
+        margin: 0 0 12px;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .links {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .links a {
+        padding: 11px 12px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        color: var(--brand-ink);
+        font-size: 14px;
+        text-decoration: none;
+      }
+
+      .links a:hover {
+        border-color: #b8c5df;
+        background: #f8faff;
+      }
+
+      @media (max-width: 860px) {
+        main {
+          grid-template-columns: 1fr;
+          gap: 32px;
+          align-items: start;
+          padding: 32px 0;
+        }
+
+        h1 {
+          font-size: 42px;
+          letter-spacing: -1px;
+        }
+      }
+
+      @media (max-width: 520px) {
+        main {
+          width: min(100% - 24px, 1120px);
+        }
+
+        .login-panel {
+          padding: 22px;
+        }
+
+        .links {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <section>
+        <div class="brand">
+          <span class="mark" aria-hidden="true">
+            <svg width="30" height="30" viewBox="0 0 32 32" fill="none">
+              <path d="M8 22V11M24 22V11M8 14C12 10 20 10 24 14" stroke="#FFC53D" stroke-width="2.2" stroke-linecap="round" />
+              <circle cx="8" cy="22" r="2.4" fill="#FFC53D" />
+              <circle cx="24" cy="22" r="2.4" fill="#FFC53D" />
+            </svg>
+          </span>
+          <div>
+            <strong>MockBridge</strong>
+            <span>集成 Mock 工具平台</span>
+          </div>
+        </div>
+        <h1>连接、模拟与发布，在一个工作台完成。</h1>
+        <p class="lead">
+          使用灵基账号进入管理台。浏览器会先检查现有登录状态，已登录用户将直接进入概览。
+        </p>
+      </section>
+
+      <section class="login-panel">
+        <h2 class="panel-title">登录工作台</h2>
+        <p class="panel-copy">通过灵基 OAuth 登录，完成后进入概览页面。</p>
+        <a class="primary" id="login-link" href="./oauth/login?returnTo=%2F">使用灵基账号登录</a>
+        <div class="status" id="status">正在检查登录状态…</div>
+        <div class="divider"></div>
+        <p class="links-title">工作台导航</p>
+        <nav class="links" aria-label="工作台导航">
+          <a href="./">概览</a>
+          <a href="./apis">API 管理</a>
+          <a href="./servers">MCP Server</a>
+          <a href="./docs">文档中心</a>
+          <a href="./platform">开放能力</a>
+          <a href="./logs">调用日志</a>
+        </nav>
+      </section>
+    </main>
+
+    <script>
+      (() => {
+        const sessionKey = 'mockbridge_session_token';
+        const base = new URL('./', window.location.href);
+        const params = new URLSearchParams(window.location.search);
+        const hashParams = new URLSearchParams(String(window.location.hash || '').replace(/^#/, ''));
+        const status = document.getElementById('status');
+        const loginLink = document.getElementById('login-link');
+        const error = params.get('error');
+        const errorDescription = params.get('error_description');
+        const returnTo = params.get('returnTo') || '/';
+        let sessionToken = hashParams.get('bridge_session') || '';
+        if (sessionToken) {
+          try {
+            window.sessionStorage.setItem(sessionKey, sessionToken);
+            window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+          } catch {
+            /* In-memory fallback is used for this page. */
+          }
+        } else {
+          try {
+            sessionToken = window.sessionStorage.getItem(sessionKey) || '';
+          } catch {
+            sessionToken = '';
+          }
+        }
+
+        const loginUrl = new URL('oauth/login', base);
+        loginUrl.searchParams.set('returnTo', returnTo);
+        loginLink.href = loginUrl.toString();
+
+        if (error) {
+          status.textContent = errorDescription || '登录未完成，请重新尝试。';
+          status.classList.add('error');
+        }
+
+        async function checkSession() {
+          try {
+            const res = await fetch(new URL('oauth/session', base), {
+              credentials: 'same-origin',
+              cache: 'no-store',
+              headers: sessionToken ? { 'x-mockbridge-session': sessionToken } : {},
+            });
+            if (!res.ok) throw new Error('session check failed');
+            const data = await res.json();
+            if (data.authenticated) {
+              const target = new URL(base.toString());
+              if (sessionToken) target.hash = `bridge_session=${encodeURIComponent(sessionToken)}`;
+              window.location.replace(target.toString());
+              return;
+            }
+            if (!error) status.textContent = '当前未登录';
+          } catch {
+            if (!error) status.textContent = '无法检查登录状态，请重新加载页面';
+          }
+        }
+
+        checkSession();
+        window.addEventListener('pageshow', checkSession);
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') checkSession();
+        });
+      })();
+    </script>
+  </body>
+</html>

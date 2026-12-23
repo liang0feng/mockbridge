@@ -3,11 +3,14 @@ import { chat, extractJSON, normalizeLLM } from './llm.js';
 import { activeVersionOf, resolveSkill } from './skills.js';
 import { generateMockData } from './ai.js';
 import { PLATFORM_MCP_TOOLS, buildPlatformSpec } from './platform-spec.js';
-import { logCall } from './logging.js';
+import { logCall } from './platform/logging/index.js';
+import { publicBaseUrl } from './base-path.js';
+import { INTERNAL_AUTH_HEADER, INTERNAL_AUTH_TOKEN } from './internal-auth.js';
+import { buildAiContext } from './modules/ai/index.js';
 
-const PORT = process.env.MOCKBRIDGE_PORT || 8790;
-const PUBLIC_BASE = `http://localhost:${PORT}`;
-const API_BASE = `${PUBLIC_BASE}/platform/v1`;
+const PORT = process.env.MOCKBRIDGE_PORT || 28790;
+const PUBLIC_BASE = publicBaseUrl();
+const API_BASE = `http://127.0.0.1:${PORT}/platform/v1`;
 const running = new Set();
 
 const ACTION_GUIDE = `你必须只输出一个 JSON 对象，结构如下：
@@ -19,7 +22,9 @@ const ACTION_GUIDE = `你必须只输出一个 JSON 对象，结构如下：
 可用动作（字段尽量精简，不要编造平台不存在的字段）：
 1. create_api
    { "type":"create_api", "name":"发票列表", "path":"/invoices", "method":"GET",
-     "description":"...", "mockData":[...], "wrapper":"standard",
+     "description":"...", "apiType":"mock|connector|script",
+     "mockData":[...], "wrapper":"standard",
+     "scriptCode":"async function handle(ctx) { ... }", "scriptConfig":{},
      "toolName":"list_invoices", "toolDescription":"...",
      "authPluginName":"API Key", "connectorName":"上游连接器" }
 2. create_connector
@@ -33,7 +38,8 @@ const ACTION_GUIDE = `你必须只输出一个 JSON 对象，结构如下：
 5. create_doc
    { "type":"create_doc", "title":"...", "content":"Markdown", "summary":"...", "publish":true }
 6. update_api
-   { "type":"update_api", "id":"...", "mockData":[...], "description":"..." }
+   { "type":"update_api", "id":"...", "apiType":"mock|connector|script",
+     "mockData":[...], "scriptCode":"...", "description":"..." }
 
 规则：
 - 动作会按数组顺序执行，最多 10 个。
@@ -43,7 +49,10 @@ const ACTION_GUIDE = `你必须只输出一个 JSON 对象，结构如下：
 - 不要在 JSON 之外输出任何内容，不要使用 Markdown 代码块。`;
 
 function papi(path, { method = 'GET', body, traceId } = {}) {
-  const headers = { 'content-type': 'application/json' };
+  const headers = {
+    'content-type': 'application/json',
+    [INTERNAL_AUTH_HEADER]: INTERNAL_AUTH_TOKEN,
+  };
   if (traceId) headers['x-trace-id'] = traceId;
   return fetch(API_BASE + path, {
     method,
@@ -104,10 +113,10 @@ function getAgentLimits() {
     return Math.min(max, Math.max(min, n));
   };
   return {
-    maxSteps: clamp(agent.maxSteps, 1, 20, 10),
-    maxToolCallsPerStep: clamp(agent.maxToolCallsPerStep, 1, 10, 5),
-    historyLimit: clamp(agent.historyLimit, 4, 30, 12),
-    timeoutMs: clamp(agent.timeoutMs, 30000, 300000, 120000),
+    maxSteps: clamp(agent.maxSteps, 1, 100, 10),
+    maxToolCallsPerStep: clamp(agent.maxToolCallsPerStep, 1, 50, 5),
+    historyLimit: clamp(agent.historyLimit, 4, 100, 12),
+    timeoutMs: clamp(agent.timeoutMs, 30000, 1800000, 120000),
   };
 }
 
@@ -117,7 +126,8 @@ function agentGuide({ maxSteps, maxToolCallsPerStep }) {
 规则：
 - 工具调用会立即执行并返回 JSON 结果；根据结果决定下一步，不要编造资源 ID。
 - 先按需调用 platform_list_apis / platform_list_connectors / platform_list_auth_plugins / platform_list_mcp_servers 了解现状。
-- 创建 MCP Server 时，把 platform_create_api 返回的 API id 放进 apiIds；MCP 认证默认 authPluginId = "auth_mcp_token"，authConfig.token = "mcp-demo-token"。
+- 修改既有资源前先调用对应 platform_get_*，不要凭名称猜测脚本内容；API、连接器和认证 SPI 都可用对应 platform_update_* 修改。
+- 创建 MCP Server 时，业务 API 放入 apiIds，平台 API 放入 platformEndpointIds；MCP 认证默认 authPluginId = "auth_mcp_token"，authConfig.token = "mcp-demo-token"。
 - 需要验证接口时调用 platform_test_api。
 - 每次最多调用 ${maxToolCallsPerStep} 个工具，总步数最多 ${maxSteps} 步；不要删除资源，不要修改与任务无关的资源。
 - 技能内容里如果写了“输出 JSON 动作”，在 Agent Loop 模式下忽略该格式，改为调用对应工具。
@@ -129,7 +139,11 @@ const AGENT_TOOL_NAMES = new Set([
   'platform_list_apis',
   'platform_get_api',
   'platform_list_connectors',
+  'platform_get_connector',
+  'platform_update_connector',
   'platform_list_auth_plugins',
+  'platform_get_auth_plugin',
+  'platform_update_auth_plugin',
   'platform_list_mcp_servers',
   'platform_get_mcp_server',
   'platform_create_api',
@@ -168,16 +182,17 @@ function catalog(session) {
   ].join('\n');
 }
 
-function buildSystem(session, agentMode = false, limits = getAgentLimits()) {
+function buildSystem(session, agentMode = false, limits = getAgentLimits(), aiContext = null) {
   const guide = agentMode
     ? agentGuide(limits)
     : `${ACTION_GUIDE}\n\n注意：本次为 JSON 计划回退模式。技能内容中关于调用工具的描述在此模式下不适用，请按上面的 JSON 动作格式输出。`;
   return [
     '你是 MockBridge 的资源生成助手。根据用户需求，在平台上创建/更新资源，并给出简短说明。',
     guide,
+    aiContext?.text ? `本资源类型上下文：\n${aiContext.text}` : '',
     `当前技能：${session.skillName}（v${session.skillVersion}）\n${session.skillContent}`,
     '平台当前资源（供引用）：\n' + catalog(session),
-  ].join('\n\n');
+  ].filter(Boolean).join('\n\n');
 }
 
 function historyOf(session, limit = 12) {
@@ -240,6 +255,21 @@ const API_KEY_AUTH_CODE = `async function authenticate(ctx) {
   if (!key) return { ok: false, status: 401, message: '缺少 x-api-key' };
   if (key !== expected) return { ok: false, status: 403, message: '密钥无效' };
   return { ok: true, identity: { subject: 'demo-client', type: 'apiKey' } };
+}`;
+
+const SCRIPT_API_CODE = `async function handle(ctx) {
+  const keyword = String(ctx.request.query.keyword || '').trim();
+  const rows = [
+    { id: 1, name: '示例记录 A', status: 'active' },
+    { id: 2, name: '示例记录 B', status: 'active' }
+  ];
+  log('keyword', keyword);
+  return {
+    keyword,
+    count: rows.length,
+    items: rows.filter((row) => !keyword || row.name.includes(keyword)),
+    handledAt: new Date().toISOString()
+  };
 }`;
 
 const RESOURCE_SLUGS = [
@@ -327,6 +357,27 @@ function fallbackPlan(session, content) {
           description: titleSource.slice(0, 80),
           code: WEATHER_CONNECTOR_CODE,
           config: {},
+        },
+      ],
+    };
+  }
+
+  if (session.skillKey === 'script-api') {
+    return {
+      reply: `已生成脚本 API ${path}，可在编辑器中继续修改 handle(ctx)，保存后通过 /gw${path} 或 MCP 调用。`,
+      actions: [
+        {
+          type: 'create_api',
+          apiType: 'script',
+          name: apiName,
+          path,
+          method: 'GET',
+          description: titleSource.slice(0, 120),
+          scriptCode: SCRIPT_API_CODE,
+          scriptConfig: {},
+          scriptWrapper: 'raw',
+          toolName: 'run_' + slugify(path.replace('/', '')).replace(/-/g, '_').slice(0, 40),
+          toolDescription: `执行${apiName}`,
         },
       ],
     };
@@ -420,19 +471,27 @@ async function executeAction(action, ctx) {
       findByName('authPlugins', action.authPluginName, ctx.authPlugins) ||
       (action.authPluginId ? find('authPlugins', action.authPluginId) : null);
 
-    let dataset = ensureArray(action.mockData);
+    const apiType = ['mock', 'connector', 'script'].includes(action.apiType)
+      ? action.apiType
+      : action.connectorType === 'connector' || action.connectorName || action.connectorId
+        ? 'connector'
+        : 'mock';
+    const isConnector = apiType === 'connector';
+    const isScript = apiType === 'script';
+    if (isConnector && !connector) {
+      throw new Error(`连接器不存在: ${action.connectorName}`);
+    }
+    if (isScript && !String(action.scriptCode || action.code || '').trim()) {
+      throw new Error('脚本 API 需要提供 scriptCode');
+    }
+
+    let dataset = isScript ? [] : ensureArray(action.mockData);
     let generated = 0;
-    if (!dataset.length) {
+    if (!isConnector && !isScript && !dataset.length) {
       const prompt = action.prompt || action.description || action.name || '生成示例数据';
       const result = generateMockData(prompt, Number(action.count) || 8);
       dataset = result.records;
       generated = dataset.length;
-    }
-
-    const isConnector =
-      action.connectorType === 'connector' || Boolean(action.connectorName) || Boolean(action.connectorId);
-    if (isConnector && !connector) {
-      throw new Error(`连接器不存在: ${action.connectorName}`);
     }
 
     const payload = {
@@ -440,7 +499,7 @@ async function executeAction(action, ctx) {
       description: action.description || '',
       method: String(action.method || 'GET').toUpperCase(),
       path: action.path,
-      type: isConnector ? 'connector' : 'mock',
+      type: apiType,
       tags: ensureArray(action.tags),
       enabled: true,
       authPluginId: authPlugin ? authPlugin.id : null,
@@ -450,7 +509,7 @@ async function executeAction(action, ctx) {
       toolName: action.toolName || '',
       toolDescription: action.toolDescription || action.description || '',
       mcpInputSchema: null,
-      mock: isConnector
+      mock: isConnector || isScript
         ? null
         : {
             dataset,
@@ -459,6 +518,14 @@ async function executeAction(action, ctx) {
             pagination: true,
             idField: 'id',
           },
+      script: isScript
+        ? {
+            code: action.scriptCode || action.code,
+            config: action.scriptConfig || {},
+            wrapper: action.scriptWrapper === 'standard' ? 'standard' : 'raw',
+            timeoutMs: Math.max(500, Math.min(Number(action.scriptTimeoutMs) || 8000, 30000)),
+          }
+        : null,
     };
     const created = await papi('/apis', { method: 'POST', body: payload, traceId: ctx.traceId });
     ctx.apis.push(created);
@@ -470,6 +537,7 @@ async function executeAction(action, ctx) {
       path: created.path,
       method: created.method,
       endpoint: `/gw${created.path}`,
+      apiType,
       records: dataset.length,
       generated,
     };
@@ -510,6 +578,7 @@ async function executeAction(action, ctx) {
 
   if (type === 'create_mcp_server') {
     const ids = new Set(ensureArray(action.apiIds));
+    const platformEndpointIds = ensureArray(action.platformEndpointIds);
     const name = (n) => {
       const found =
         all('apis').find((a) => a.name === n || a.id === n) ||
@@ -518,7 +587,7 @@ async function executeAction(action, ctx) {
     };
     ensureArray(action.apiNames).forEach(name);
     if (action.includeCreatedApis) ctx.apis.forEach((a) => ids.add(a.id));
-    if (!ids.size) {
+    if (!ids.size && !platformEndpointIds.length) {
       all('apis')
         .filter((a) => a.enabled !== false)
         .slice(0, 3)
@@ -537,6 +606,7 @@ async function executeAction(action, ctx) {
         slug,
         description: action.description || '',
         apiIds: [...ids],
+        platformEndpointIds,
         authPluginId: authPlugin ? authPlugin.id : null,
         authConfig: action.authConfig || {},
         enabled: true,
@@ -551,7 +621,7 @@ async function executeAction(action, ctx) {
       name: created.name,
       slug: created.slug,
       endpoint: `/mcp/${created.slug}`,
-      tools: [...ids].length,
+      tools: ids.size + platformEndpointIds.length,
     };
   }
 
@@ -586,15 +656,25 @@ async function executeAction(action, ctx) {
     const existing = await papi(`/apis/${encodeURIComponent(action.id)}`, { traceId: ctx.traceId });
     const mock = existing.mock ? { ...existing.mock } : null;
     if (mock && action.mockData !== undefined) mock.dataset = action.mockData;
+    const nextType = ['mock', 'connector', 'script'].includes(action.apiType)
+      ? action.apiType
+      : existing.type;
+    const script = existing.script
+      ? { ...existing.script, config: { ...(existing.script.config || {}) } }
+      : { code: '', config: {}, wrapper: 'raw', timeoutMs: 8000 };
+    if (action.scriptCode !== undefined) script.code = action.scriptCode;
+    if (action.scriptConfig !== undefined) script.config = action.scriptConfig;
+    if (action.scriptWrapper !== undefined) script.wrapper = action.scriptWrapper;
+    if (action.scriptTimeoutMs !== undefined) script.timeoutMs = action.scriptTimeoutMs;
     const updated = await papi(`/apis/${encodeURIComponent(action.id)}`, {
       method: 'PUT',
       body: {
         name: action.name !== undefined ? action.name : existing.name,
         description: action.description !== undefined ? action.description : existing.description,
-        method: existing.method,
-        path: existing.path,
-        type: existing.type,
-        tags: existing.tags,
+        method: action.method !== undefined ? action.method : existing.method,
+        path: action.path !== undefined ? action.path : existing.path,
+        type: nextType,
+        tags: action.tags !== undefined ? action.tags : existing.tags,
         enabled: existing.enabled,
         authPluginId: existing.authPluginId,
         authConfig: existing.authConfig,
@@ -603,7 +683,8 @@ async function executeAction(action, ctx) {
         toolName: action.toolName !== undefined ? action.toolName : existing.toolName,
         toolDescription: action.toolDescription !== undefined ? action.toolDescription : existing.toolDescription,
         mcpInputSchema: existing.mcpInputSchema || null,
-        mock: existing.type === 'mock' ? mock : null,
+        mock: nextType === 'mock' ? mock : null,
+        script: nextType === 'script' ? script : null,
       },
       traceId: ctx.traceId,
     });
@@ -648,8 +729,33 @@ async function executeAgentTool(name, args = {}, ctx = {}) {
   if (name === 'platform_list_connectors') {
     return {
       ok: true,
-      connectors: all('connectors').map((c) => ({ id: c.id, name: c.name, enabled: c.enabled !== false })),
+      connectors: all('connectors').map((c) => ({
+        id: c.id,
+        name: c.name,
+        description: c.description,
+        enabled: c.enabled !== false,
+      })),
     };
+  }
+
+  if (name === 'platform_get_connector') {
+    return { ok: true, ...(await papi(`/connectors/${encodeURIComponent(args.id)}`, { traceId: ctx.traceId })) };
+  }
+
+  if (name === 'platform_update_connector') {
+    const existing = await papi(`/connectors/${encodeURIComponent(args.id)}`, { traceId: ctx.traceId });
+    const updated = await papi(`/connectors/${encodeURIComponent(args.id)}`, {
+      method: 'PUT',
+      body: {
+        name: args.name !== undefined ? args.name : existing.name,
+        description: args.description !== undefined ? args.description : existing.description,
+        code: args.code !== undefined ? args.code : existing.code,
+        config: args.config !== undefined ? args.config : existing.config,
+        enabled: args.enabled !== undefined ? args.enabled : existing.enabled,
+      },
+      traceId: ctx.traceId,
+    });
+    return { ok: true, type: 'update_connector', ...updated };
   }
 
   if (name === 'platform_list_auth_plugins') {
@@ -662,6 +768,28 @@ async function executeAgentTool(name, args = {}, ctx = {}) {
         enabled: p.enabled !== false,
       })),
     };
+  }
+
+  if (name === 'platform_get_auth_plugin') {
+    return { ok: true, ...(await papi(`/auth-plugins/${encodeURIComponent(args.id)}`, { traceId: ctx.traceId })) };
+  }
+
+  if (name === 'platform_update_auth_plugin') {
+    const existing = await papi(`/auth-plugins/${encodeURIComponent(args.id)}`, { traceId: ctx.traceId });
+    const updated = await papi(`/auth-plugins/${encodeURIComponent(args.id)}`, {
+      method: 'PUT',
+      body: {
+        name: args.name !== undefined ? args.name : existing.name,
+        type: args.type !== undefined ? args.type : existing.type,
+        description: args.description !== undefined ? args.description : existing.description,
+        code: args.code !== undefined ? args.code : existing.code,
+        defaultConfig:
+          args.defaultConfig !== undefined ? args.defaultConfig : existing.defaultConfig,
+        enabled: args.enabled !== undefined ? args.enabled : existing.enabled,
+      },
+      traceId: ctx.traceId,
+    });
+    return { ok: true, type: 'update_auth_plugin', ...updated };
   }
 
   if (name === 'platform_list_mcp_servers') {
@@ -718,6 +846,14 @@ async function executeAgentTool(name, args = {}, ctx = {}) {
       toolName: api.toolName,
       toolDescription: api.toolDescription,
       connectorId: api.connectorId,
+      script: api.script
+        ? {
+            code: api.script.code,
+            config: api.script.config,
+            wrapper: api.script.wrapper,
+            timeoutMs: api.script.timeoutMs,
+          }
+        : null,
       mock: api.mock
         ? {
             wrapper: api.mock.wrapper,
@@ -755,6 +891,8 @@ async function executeAgentTool(name, args = {}, ctx = {}) {
       authConfig: server.authConfig,
       enabled: server.enabled !== false,
       apis,
+      platformEndpointIds: server.platformEndpointIds || [],
+      platformTools: (server.platformEndpointIds || []).length,
     };
   }
 
@@ -863,7 +1001,7 @@ async function executeAgentTool(name, args = {}, ctx = {}) {
     const rest = { ...args };
     const apiType = rest.type;
     delete rest.type;
-    if (apiType === 'connector') rest.connectorType = 'connector';
+    if (apiType) rest.apiType = apiType;
     return executeAction({ ...rest, type: 'create_api' }, ctx);
   }
 
@@ -898,6 +1036,7 @@ async function executeAgentTool(name, args = {}, ctx = {}) {
       {
         ...args,
         apiIds,
+        platformEndpointIds: Array.isArray(args.platformEndpointIds) ? args.platformEndpointIds : [],
         authPluginId,
         authConfig,
         includeCreatedApis: args.includeCreatedApis !== false,
@@ -936,11 +1075,12 @@ export async function runAgentLoop({
   timeoutMs,
   traceId = null,
   noPersistLogs = false,
+  aiContext = null,
 }) {
   const defaults = getAgentLimits();
-  const stepLimit = Math.min(20, Math.max(1, Number(maxSteps) || defaults.maxSteps));
-  const toolLimit = Math.min(10, Math.max(1, Number(maxToolCallsPerStep) || defaults.maxToolCallsPerStep));
-  const requestTimeout = Math.min(300000, Math.max(30000, Number(timeoutMs) || defaults.timeoutMs));
+  const stepLimit = Math.min(100, Math.max(1, Number(maxSteps) || defaults.maxSteps));
+  const toolLimit = Math.min(50, Math.max(1, Number(maxToolCallsPerStep) || defaults.maxToolCallsPerStep));
+  const requestTimeout = Math.min(1800000, Math.max(30000, Number(timeoutMs) || defaults.timeoutMs));
   const ctx = { apis: [], connectors: [], authPlugins: [], servers: [], docs: [], traceId };
   const persistLog = noPersistLogs ? () => {} : logCall;
   const steps = [];
@@ -960,7 +1100,7 @@ export async function runAgentLoop({
         system: buildSystem(session, true, {
           maxSteps: stepLimit,
           maxToolCallsPerStep: toolLimit,
-        }),
+        }, aiContext),
         tools: AGENT_TOOLS,
         temperature: 0.2,
         maxTokens: 4096,
@@ -1246,6 +1386,19 @@ export async function sendSessionMessage(id, content, options = {}) {
     const messages = [...session.messages, userMessage];
     const limits = getAgentLimits();
     const history = historyOf({ ...session, messages }, limits.historyLimit);
+    const contextKind =
+      session.skillKey === 'connector'
+        ? 'connector'
+        : session.skillKey === 'auth-plugin'
+          ? 'auth'
+          : session.skillKey === 'mock-api'
+            ? 'mock'
+            : 'script';
+    const aiContext = buildAiContext({
+      kind: contextKind,
+      prompt: text,
+      docIds: options.contextDocIds || [],
+    });
 
     const configured = normalizeLLM(getSettings().llm || {});
     const llmReady = Boolean(configured.baseUrl && configured.model);
@@ -1267,6 +1420,7 @@ export async function sendSessionMessage(id, content, options = {}) {
           maxToolCallsPerStep: limits.maxToolCallsPerStep,
           timeoutMs: limits.timeoutMs,
           traceId: options.traceId || null,
+          aiContext,
         });
         source = agent.interrupted ? 'agent-partial' : 'agent';
         notice = agent.notice || null;
@@ -1276,7 +1430,7 @@ export async function sendSessionMessage(id, content, options = {}) {
         // 首步就失败，退回到一次性 JSON 计划，再失败则用内置技能
         try {
           const legacy = await chat(history, {
-            system: buildSystem(session, false, limits),
+            system: buildSystem(session, false, limits, aiContext),
             temperature: 0.3,
             maxTokens: 4096,
             timeout: limits.timeoutMs,
@@ -1331,6 +1485,13 @@ export async function sendSessionMessage(id, content, options = {}) {
       source,
       notice,
       meta,
+      context: aiContext
+        ? {
+            kind: aiContext.kind,
+            docs: aiContext.docs,
+            checks: aiContext.checks,
+          }
+        : null,
       traceId: options.traceId || null,
       at: new Date().toISOString(),
     };

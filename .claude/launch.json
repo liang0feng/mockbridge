@@ -11,7 +11,7 @@
       "name": "mockbridge-prod",
       "runtimeExecutable": "npm",
       "runtimeArgs": ["start"],
-      "port": 8790
+      "port": 28790
     }
   ]
 }

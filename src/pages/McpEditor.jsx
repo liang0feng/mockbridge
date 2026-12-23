@@ -9,7 +9,6 @@ import {
   Input,
   Select,
   Switch,
-  Table,
 } from 'antd';
 import {
   ApiOutlined,
@@ -21,10 +20,13 @@ import {
 } from '@ant-design/icons';
 import { api, pretty } from '../api.js';
 import { useApi } from '../hooks.js';
+import { PUBLIC_BASE_URL } from '../base-path.js';
 import {
   CopyBlock,
   CopyButton,
+  DataTable,
   EmptyState,
+  FormGrid,
   JsonPreview,
   LoadingBlock,
   MethodBadge,
@@ -64,8 +66,10 @@ export default function McpEditor() {
   const apis = useApi(() => api.get('/platform/v1/apis'), []);
   const authPlugins = useApi(() => api.get('/platform/v1/auth-plugins?type=mcp'), []);
   const meta = useApi(() => api.get('/platform/v1/meta'), []);
+  const platformSpec = useApi(() => api.get('/platform/v1/spec'), []);
 
   const [apiIds, setApiIds] = useState([]);
+  const [platformEndpointIds, setPlatformEndpointIds] = useState([]);
   const [authConfigText, setAuthConfigText] = useState('{}');
   const [headersText, setHeadersText] = useState('{}');
   const [testTool, setTestTool] = useState(undefined);
@@ -97,6 +101,7 @@ export default function McpEditor() {
     });
     setAuthPluginId(data.authPluginId || null);
     setApiIds(data.apiIds || []);
+    setPlatformEndpointIds(data.platformEndpointIds || []);
     setAuthConfigText(pretty(data.authConfig || {}));
     const token = data.authConfig?.token || 'mcp-demo-token';
     setHeadersText(pretty({ Authorization: 'Bearer ' + token }));
@@ -110,8 +115,17 @@ export default function McpEditor() {
     (apis.data || []).forEach((a) => map.set(a.id, a));
     return map;
   }, [apis.data]);
+  const platformEndpointOptions = useMemo(
+    () =>
+      (platformSpec.data?.endpoints || []).map((endpoint) => ({
+        value: endpoint.id,
+        label: `${endpoint.group} · ${endpoint.method} ${endpoint.path}`,
+        endpoint,
+      })),
+    [platformSpec.data]
+  );
 
-  const baseUrl = meta.data?.directBaseUrl || 'http://localhost:8790';
+  const baseUrl = meta.data?.directBaseUrl || PUBLIC_BASE_URL;
   const slugValue = slug || state.data?.slug || 'your-server';
   const endpoint = `${baseUrl}/mcp/${slugValue}`;
 
@@ -144,6 +158,7 @@ export default function McpEditor() {
         description: values.description || '',
         enabled: values.enabled !== false,
         apiIds,
+        platformEndpointIds,
         authPluginId: authPluginId || null,
         authConfig: parseJsonText(authConfigText, 'MCP 认证配置'),
       };
@@ -230,10 +245,18 @@ export default function McpEditor() {
       render: (v) => <span className="mono" style={{ fontSize: 12 }}>{v}</span>,
     },
     {
-      title: '来源 API',
+      title: '来源',
       dataIndex: 'apiId',
-      width: 200,
-      render: (apiId) => {
+      width: 220,
+      render: (apiId, row) => {
+        if (row.type === 'platform') {
+          return (
+            <span className="row" style={{ gap: 6 }}>
+              <span className="chip signal">平台 API</span>
+              <span className="small muted">{row.group}</span>
+            </span>
+          );
+        }
         const target = apiMap.get(apiId);
         return target ? target.name : <span className="faint">已删除</span>;
       },
@@ -276,6 +299,7 @@ export default function McpEditor() {
         description="一个端点暴露一组工具。工具调用会复用 API 的 Mock 数据或连接器逻辑，入站认证由 MCP 认证插件处理。"
         actions={
           <>
+            {state.data?.system && <span className="chip">平台预置</span>}
             <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={save}>
               保存
             </Button>
@@ -283,7 +307,15 @@ export default function McpEditor() {
               <Dropdown
                 trigger={['click']}
                 menu={{
-                  items: [{ key: 'delete', label: '删除 Server', icon: <DeleteOutlined />, danger: true }],
+                  items: [
+                    {
+                      key: 'delete',
+                      label: state.data?.system ? '平台预置不可删除' : '删除 Server',
+                      icon: <DeleteOutlined />,
+                      danger: !state.data?.system,
+                      disabled: Boolean(state.data?.system),
+                    },
+                  ],
                   onClick: ({ key }) => key === 'delete' && remove(),
                 }}
               >
@@ -296,7 +328,7 @@ export default function McpEditor() {
 
       <Form form={form} layout="vertical" requiredMark={false} initialValues={{ enabled: true }}>
         <Panel title="基本信息" style={{ marginBottom: 20 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr) 110px', gap: 16 }}>
+          <FormGrid columns={3}>
             <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
               <Input placeholder="例如：用户中心 MCP" maxLength={60} />
             </Form.Item>
@@ -310,6 +342,7 @@ export default function McpEditor() {
                   <a
                     onClick={(e) => {
                       e.preventDefault();
+                  if (state.data?.system) return;
                       form.setFieldValue('slug', slugifyClient(form.getFieldValue('name')));
                     }}
                     href="#"
@@ -319,12 +352,17 @@ export default function McpEditor() {
                 </span>
               }
             >
-              <Input addonBefore="/mcp/" placeholder="user-center" className="mono" />
+              <Input
+                addonBefore="/mcp/"
+                placeholder="user-center"
+                className="mono"
+                disabled={Boolean(state.data?.system)}
+              />
             </Form.Item>
             <Form.Item name="enabled" label="状态" valuePropName="checked">
               <Switch checkedChildren="启用" unCheckedChildren="停用" />
             </Form.Item>
-          </div>
+          </FormGrid>
           <Form.Item name="description" label="描述" style={{ marginBottom: 0 }}>
             <Input.TextArea rows={2} placeholder="这个 Server 给 Agent 提供什么能力？" maxLength={240} showCount />
           </Form.Item>
@@ -335,7 +373,7 @@ export default function McpEditor() {
         <div className="stack">
           <Panel
             title="开放的 API"
-            sub={`${apiIds.length} 个已选择`}
+            sub={`${apiIds.length} 个业务 API · ${platformEndpointIds.length} 个平台 API`}
             extra={
               <>
                 <Button size="small" onClick={() => setApiIds((apis.data || []).filter((a) => a.enabled !== false).map((a) => a.id))}>
@@ -362,15 +400,27 @@ export default function McpEditor() {
             <div className="hint" style={{ marginTop: 10 }}>
               每个 API 生成一个工具。工具名优先使用 API 上配置的 toolName，入参 Schema 自动推断；保存后工具列表刷新。
             </div>
+            <div className="section-label" style={{ marginTop: 18 }}>平台 API</div>
+            <Select
+              mode="multiple"
+              placeholder="选择 platform/v1 下的平台 API"
+              value={platformEndpointIds}
+              onChange={setPlatformEndpointIds}
+              style={{ width: '100%' }}
+              optionFilterProp="label"
+              options={platformEndpointOptions}
+            />
+            <div className="hint" style={{ marginTop: 10 }}>
+              平台 API 来自开放能力规范中的 <code>/platform/v1</code> 端点；每个端点生成一个独立工具，可用于 AI 管理文档、接口、连接器、认证、权限等平台资源。
+            </div>
           </Panel>
 
           <Panel title="工具预览" sub={`${tools.length} 个`} flush>
             {tools.length ? (
-              <Table
+              <DataTable
                 dataSource={tools}
                 columns={toolColumns}
                 rowKey="name"
-                pagination={false}
                 size="middle"
                 expandable={{
                   expandedRowRender: (row) => <JsonPreview value={row.inputSchema} />,
